@@ -1,0 +1,16 @@
+{
+  "name": "PlayVear Studio",
+  "short_name": "PlayVear",
+  "description": "AI Voice Generator, Video Presenter & Auto Caption Studio for Content Creators",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#00f3ff",
+  "icons": [
+    {
+      "src": "/playvear-icon.webp",
+      "sizes": "192x192 512x512",
+      "type": "image/webp"
+    }
+  ]
+}

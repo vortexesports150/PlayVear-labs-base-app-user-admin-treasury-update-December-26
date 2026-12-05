@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User profile and account information",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "credits": { "type": "number" },
+        "v2Usage": {
+          "type": "object",
+          "description": "Model V2 (Gemini TTS) daily usage count map keyed by YYYY-MM-DD"
+        },
+        "v3Usage": {
+          "type": "object",
+          "description": "Model V3 daily usage count map keyed by YYYY-MM-DD"
+        },
+        "autoCaptionFreeUsed": { "type": "number" },
+        "autoCaptionDailyUsage": {
+          "type": "object",
+          "description": "Step 3 Auto Caption Free Tier daily usage count map keyed by YYYY-MM-DD"
+        },
+        "verifiedFace": {
+          "type": "object",
+          "description": "Biometric live 3-angle face verification profile (faceDataUrl front + optional faceLeftDataUrl and faceRightDataUrl)"
+        },
+        "verifiedAvatars": {
+          "type": "object",
+          "description": "ImgBB-stored verified portrait photos paired with server-signed verification certificates"
+        },
+        "verifiedCharacterReplaceAvatars": {
+          "type": "object",
+          "description": "ImgBB-stored verified Character Replace angle photos paired with server-signed verification certificates"
+        },
+        "accessPassPlan": {
+          "type": "string",
+          "enum": ["free", "1_month", "3_months", "6_months"],
+          "description": "Current Access Pass tier"
+        },
+        "accessPassActivatedAt": {
+          "type": "string",
+          "description": "ISO timestamp when current Access Pass was activated"
+        },
+        "accessPassExpiresAt": {
+          "type": "string",
+          "description": "ISO timestamp when current Access Pass expires"
+        },
+        "isBlocked": { "type": "boolean" },
+        "migratedFromUid": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email"]
+    },
+    "PaymentRequest": {
+      "title": "Payment Request",
+      "description": "Request for adding credits via manual transaction",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "amount": { "type": "number" },
+        "credits": { "type": "number" },
+        "method": { "type": "string", "enum": ["bkash", "nagad", "rocket"] },
+        "transactionId": { "type": "string" },
+        "autoAccessPassPlan": { "type": "string", "enum": ["1_month"] },
+        "autoAccessPassApplied": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "completed", "rejected"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "userEmail", "amount", "credits", "method", "transactionId", "status"]
+    },
+    "PaymentSettings": {
+      "title": "Payment Settings",
+      "description": "Global settings for payment numbers and types",
+      "type": "object",
+      "properties": {
+        "bkash": {
+          "type": "object",
+          "properties": {
+            "number": { "type": "string" },
+            "type": { "type": "string", "enum": ["Personal", "Merchant", "Agent"] }
+          }
+        },
+        "nagad": {
+          "type": "object",
+          "properties": {
+            "number": { "type": "string" },
+            "type": { "type": "string", "enum": ["Personal", "Merchant", "Agent"] }
+          }
+        },
+        "rocket": {
+          "type": "object",
+          "properties": {
+            "number": { "type": "string" },
+            "type": { "type": "string", "enum": ["Personal", "Merchant", "Agent"] }
+          }
+        }
+      }
+    },
+    "PricingSettings": {
+      "title": "Pricing Settings",
+      "description": "Rates for video and voice generation",
+      "type": "object",
+      "properties": {
+        "heygenRate": {
+          "type": "number",
+          "description": "Credits per second of 768p HeyGen video"
+        },
+        "heygen1080pRate": {
+          "type": "number",
+          "description": "Credits per second of 1080p HeyGen video"
+        },
+        "heygen2kRate": {
+          "type": "number",
+          "description": "Credits per second of 2K HeyGen video"
+        },
+        "v4CharRate": {
+          "type": "number",
+          "description": "Characters per 1 credit"
+        },
+        "autoCaptionRate": {
+          "type": "number",
+          "description": "Credits per second for Step 3 Auto Caption"
+        },
+        "autoCaptionCostRate": {
+          "type": "number",
+          "description": "API Cost credits per second for Step 3 Auto Caption Paid Tier"
+        },
+        "autoCaptionFreeCostRate": {
+          "type": "number",
+          "description": "Estimated API & server cost credits per second for Step 3 Auto Caption Free Tier (720p)"
+        },
+        "autoCaptionOverlayRate": {
+          "type": "number",
+          "description": "Credits per overlay image for Step 3 Auto Caption (100% Profit)"
+        },
+        "autoCaptionVideoOverlayRate": {
+          "type": "number",
+          "description": "Credits per 3-second overlay video clip for Step 3 Auto Caption (100% Profit)"
+        },
+        "autoCaptionAiRate": {
+          "type": "number",
+          "description": "Credits per video for Step 3 AI Animated Caption mode"
+        },
+        "autoCaptionAiRegenRate": {
+          "type": "number",
+          "description": "Credits charged each time user regenerates AI Animated Caption"
+        },
+        "autoCaptionAiRegenCostRate": {
+          "type": "number",
+          "description": "API Cost credits per Regenerate AI Caption"
+        }
+      }
+    },
+    "VoiceGeneration": {
+      "title": "Voice Generation Record",
+      "description": "History of generated audio clips for the user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "text": { "type": "string" },
+        "character": { "type": "string" },
+        "engine": { "type": "string" },
+        "bgm": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "text", "character"]
+    },
+    "VoiceClone": {
+      "title": "Custom Voice Clone",
+      "description": "Custom cloned voices belonging to a user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "sampleUrl": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "name"]
+    },
+    "CartesiaKey": {
+      "title": "Cartesia Key Usage",
+      "description": "Tracking character usage per API key",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "index": { "type": "number" },
+        "label": { "type": "string" },
+        "charCountUsed": { "type": "number" },
+        "maxCharsLimit": { "type": "number" },
+        "isPaid": { "type": "boolean" },
+        "lastUsedAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "GenerationHistory": {
+      "title": "Universal Generation History",
+      "description": "Combined history for voice and video for admin tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["voice", "video", "character_replace", "auto_caption"] },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "model": { "type": "string" },
+        "chars": { "type": "number" },
+        "duration": { "type": "number" },
+        "cost": { "type": "number" },
+        "charge": { "type": "number" },
+        "profit": { "type": "number" },
+        "isPaid": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["completed", "failed"] },
+        "errorCode": { "type": "string", "maxLength": 80 },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "errorStage": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string" }
+      }
+    },
+    "RestoredAccount": {
+      "title": "Restored Account Migration Snapshot",
+      "description": "Admin-restored account snapshot keyed by lowercase verified email for automatic cross-project migration",
+      "type": "object",
+      "properties": {
+        "emailLower": { "type": "string" },
+        "oldUid": { "type": "string" },
+        "credits": { "type": "number" },
+        "accessPassPlan": { "type": "string" },
+        "accessPassActivatedAt": { "type": "string" },
+        "accessPassExpiresAt": { "type": "string" },
+        "v2Usage": { "type": "object" },
+        "v3Usage": { "type": "object" },
+        "autoCaptionFreeUsed": { "type": "number" },
+        "autoCaptionDailyUsage": { "type": "object" },
+        "isBlocked": { "type": "boolean" },
+        "voiceClones": { "type": "array" },
+        "claimedByUid": { "type": "string" },
+        "claimedAt": { "type": "string" },
+        "restoredAt": { "type": "string" }
+      },
+      "required": ["emailLower", "oldUid", "credits"]
+    },
+    "DeviceQuota": {
+      "title": "Device Daily Quota",
+      "description": "Device-bound daily Free Tier usage counter keyed by persistent device fingerprint ID",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "autoCaptionDaily": {
+          "type": "object",
+          "description": "Daily Auto Caption Free Tier usage count map keyed by YYYY-MM-DD"
+        },
+        "lastUid": { "type": "string", "maxLength": 128 },
+        "lastUsedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["deviceId", "autoCaptionDaily", "lastUid"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profile records indexed by user ID"
+    },
+    "/payment_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Requests for credit additions"
+    },
+    "/settings/payment": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Global payment configuration"
+    },
+    "/settings/pricing": {
+      "schema": { "$ref": "#/entities/PricingSettings" },
+      "description": "Global pricing rates"
+    },
+    "/voice_generations/{generationId}": {
+      "schema": { "$ref": "#/entities/VoiceGeneration" },
+      "description": "History of voice audio generations"
+    },
+    "/voice_clones/{cloneId}": {
+      "schema": { "$ref": "#/entities/VoiceClone" },
+      "description": "User cloned voice metadata"
+    },
+    "/cartesia_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/CartesiaKey" },
+      "description": "Cartesia API Key usage tracking"
+    },
+    "/generation_history/{historyId}": {
+      "schema": { "$ref": "#/entities/GenerationHistory" },
+      "description": "Full generation logs for admin"
+    },
+    "/restored_accounts/{emailKey}": {
+      "schema": { "$ref": "#/entities/RestoredAccount" },
+      "description": "Admin-restored account snapshots keyed by lowercase email for cross-project migration"
+    },
+    "/device_quotas/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceQuota" },
+      "description": "Device-bound daily Free Tier usage records keyed by hardware/browser device ID"
+    }
+  }
+}

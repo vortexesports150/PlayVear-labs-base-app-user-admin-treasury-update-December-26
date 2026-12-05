@@ -1,0 +1,507 @@
+import { CharacterId, CHARACTERS } from '../types';
+import { generatePlayVearFileName } from '../utils/fileNameHelper';
+import { generateSrtContent } from '../utils/subtitleGenerator';
+
+export interface HistoryVoiceItem {
+  id: string;
+  character: string;
+  characterName: string;
+  script: string;
+  audioBase64: string;
+  mimeType: string;
+  format?: string;
+  createdAt: number;
+  formattedDate: string;
+  srtContent?: string;
+  srtPath?: string;
+  duration?: number;
+}
+
+export interface SaveVoiceInput {
+  character: string;
+  script: string;
+  audioBase64: string;
+  mimeType?: string;
+  format?: string;
+  srtContent?: string;
+  duration?: number;
+}
+
+export interface HistoryVideoItem {
+  id: string;
+  title: string;
+  videoBlob?: Blob;
+  videoUrl: string;
+  thumbnailUrl?: string;
+  duration: number;
+  resolution: string;
+  model: string;
+  prompt?: string;
+  metadata?: {
+    title: string;
+    tags: string;
+    hashtags: string;
+  };
+  createdAt: number;
+  formattedDate: string;
+}
+
+export interface SaveVideoInput {
+  title: string;
+  videoUrl: string;
+  videoBlob?: Blob;
+  thumbnailUrl?: string;
+  duration: number;
+  resolution?: string;
+  model?: string;
+  prompt?: string;
+  metadata?: {
+    title: string;
+    tags: string;
+    hashtags: string;
+  };
+}
+
+const DB_NAME = 'playvear_media_db';
+const VOICE_STORE = 'voices';
+const VIDEO_STORE = 'videos';
+const DB_VERSION = 2;
+
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return reject(new Error('IndexedDB not supported'));
+    }
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(VOICE_STORE)) {
+        db.createObjectStore(VOICE_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(VIDEO_STORE)) {
+        db.createObjectStore(VIDEO_STORE, { keyPath: 'id' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export function formatDate(timestamp: number): string {
+  const date = new Date(timestamp);
+  return date.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function formatHistoryDateInEnglish(createdAt?: number | string, fallbackFormattedDate?: string): string {
+  if (createdAt) {
+    const timestamp = typeof createdAt === 'string' ? new Date(createdAt).getTime() : createdAt;
+    if (!isNaN(timestamp) && timestamp > 0) {
+      return formatDate(timestamp);
+    }
+  }
+
+  if (fallbackFormattedDate) {
+    const banglaToEnglishDigits: Record<string, string> = {
+      '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+      '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9',
+      'জানু': 'Jan', 'ফেব্রু': 'Feb', 'মার্চ': 'Mar', 'এপ্রিল': 'Apr',
+      'মে': 'May', 'জুন': 'Jun', 'জুলাই': 'Jul', 'আগস্ট': 'Aug',
+      'সেপ্টে': 'Sep', 'অক্টো': 'Oct', 'নভে': 'Nov', 'ডিসেম্বর': 'Dec',
+      'অপরাহ্ন': 'PM', 'পূর্বাহ্ন': 'AM', 'এএম': 'AM', 'পিএম': 'PM',
+    };
+    let converted = fallbackFormattedDate;
+    Object.entries(banglaToEnglishDigits).forEach(([bn, en]) => {
+      converted = converted.replaceAll(bn, en);
+    });
+    return converted;
+  }
+
+  return formatDate(Date.now());
+}
+
+function getCharacterDisplayName(characterId: string): string {
+  const found = CHARACTERS.find((c) => c.id === characterId);
+  return found ? found.name : characterId;
+}
+
+// ======================== VOICE STORAGE ========================
+
+export async function getAllVoicesFromDevice(): Promise<HistoryVoiceItem[]> {
+  try {
+    const db = await openDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction(VOICE_STORE, 'readonly');
+      const store = tx.objectStore(VOICE_STORE);
+      const request = store.getAll();
+      request.onsuccess = () => {
+        const items = (request.result as HistoryVoiceItem[]) || [];
+        items.sort((a, b) => b.createdAt - a.createdAt);
+        resolve(items);
+      };
+      request.onerror = () => {
+        resolve(getFromLocalStorageVoices());
+      };
+    });
+  } catch {
+    return getFromLocalStorageVoices();
+  }
+}
+
+function getFromLocalStorageVoices(): HistoryVoiceItem[] {
+  try {
+    const data = localStorage.getItem('playvear_history_items');
+    return data ? JSON.parse(data) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveToLocalStorageVoices(items: HistoryVoiceItem[]): void {
+  try {
+    localStorage.setItem('playvear_history_items', JSON.stringify(items.slice(0, 30)));
+  } catch {
+    // Ignore storage limit
+  }
+}
+
+export async function saveVoiceToDevice(input: SaveVoiceInput): Promise<HistoryVoiceItem> {
+  const now = Date.now();
+  const estimatedDuration = input.duration && input.duration > 0
+    ? input.duration
+    : Math.max(2, Math.round(input.script.length / 13));
+  
+  const srt = input.srtContent || generateSrtContent(input.script, estimatedDuration);
+  const voiceId = `voice_${now}_${Math.random().toString(36).substring(2, 8)}`;
+  const srtPath = `playvear://srt/${voiceId}`;
+
+  const newItem: HistoryVoiceItem = {
+    id: voiceId,
+    character: input.character,
+    characterName: getCharacterDisplayName(input.character),
+    script: input.script,
+    audioBase64: input.audioBase64,
+    mimeType: input.mimeType || 'audio/mpeg',
+    format: input.format || 'mp3',
+    createdAt: now,
+    formattedDate: formatDate(now),
+    srtContent: srt,
+    srtPath: srtPath,
+    duration: estimatedDuration,
+  };
+
+  try {
+    // Also cache the raw SRT in localStorage for fast path retrieval
+    localStorage.setItem(`playvear_srt_${voiceId}`, srt);
+    localStorage.setItem('playvear_last_generated_srt', JSON.stringify({
+      id: voiceId,
+      script: input.script,
+      srtContent: srt,
+      srtPath: srtPath,
+      duration: estimatedDuration,
+    }));
+  } catch {}
+
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VOICE_STORE, 'readwrite');
+      const store = tx.objectStore(VOICE_STORE);
+      const request = store.put(newItem);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  } catch {
+    const items = getFromLocalStorageVoices();
+    saveToLocalStorageVoices([newItem, ...items]);
+  }
+
+  return newItem;
+}
+
+/**
+ * Retrieves SRT data and script using a path (e.g. playvear://srt/voice_123 or voice_123 or direct content).
+ */
+export async function getSrtByPath(pathOrId: string): Promise<{ script: string; srtContent: string; duration: number; title: string } | null> {
+  if (!pathOrId || typeof pathOrId !== 'string') return null;
+  const clean = pathOrId.trim();
+
+  // If user pasted raw SRT content directly
+  if (clean.includes('-->') && clean.includes(':')) {
+    const lines = clean.split('\n');
+    const textWords = lines.filter((l) => !l.includes('-->') && isNaN(Number(l.trim()))).join(' ').trim();
+    return {
+      script: textWords || 'Imported SRT Script',
+      srtContent: clean,
+      duration: Math.max(5, Math.round(textWords.length / 13)),
+      title: 'Pasted Raw SRT',
+    };
+  }
+
+  // Extract ID from path like playvear://srt/voice_123 or playvear_srt_voice_123 or voice_123
+  let id = clean.replace(/^playvear:\/\/srt\//i, '').replace(/^playvear_srt_/i, '');
+
+  // 1. Check local storage direct cache
+  try {
+    const cachedSrt = localStorage.getItem(`playvear_srt_${id}`);
+    if (cachedSrt) {
+      return {
+        script: '',
+        srtContent: cachedSrt,
+        duration: 15,
+        title: `SRT ${id.slice(-6)}`,
+      };
+    }
+  } catch {}
+
+  // 2. Check all voices in storage
+  const voices = await getAllVoicesFromDevice();
+  const matched = voices.find((v) => v.id === id || v.srtPath === clean || v.id.includes(id));
+  if (matched) {
+    const dur = matched.duration || Math.max(2, Math.round(matched.script.length / 13));
+    const srt = matched.srtContent || generateSrtContent(matched.script, dur);
+    return {
+      script: matched.script,
+      srtContent: srt,
+      duration: dur,
+      title: `${matched.characterName} - ${matched.formattedDate}`,
+    };
+  }
+
+  return null;
+}
+
+export async function deleteVoiceFromDevice(id: string): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VOICE_STORE, 'readwrite');
+      const store = tx.objectStore(VOICE_STORE);
+      const request = store.delete(id);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  } catch {
+    const items = getFromLocalStorageVoices().filter((item) => item.id !== id);
+    saveToLocalStorageVoices(items);
+  }
+}
+
+export async function clearAllVoicesFromDevice(): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VOICE_STORE, 'readwrite');
+      const store = tx.objectStore(VOICE_STORE);
+      const request = store.clear();
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  } catch {
+    saveToLocalStorageVoices([]);
+  }
+}
+
+export async function downloadVoiceMP3(item: HistoryVoiceItem): Promise<void> {
+  try {
+    const byteCharacters = atob(item.audioBase64);
+    const byteNumbers = new Array(byteCharacters.length);
+    for (let i = 0; i < byteCharacters.length; i++) {
+      byteNumbers[i] = byteCharacters.charCodeAt(i);
+    }
+    const byteArray = new Uint8Array(byteNumbers);
+    const blob = new Blob([byteArray], { type: item.mimeType || 'audio/mpeg' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const ext = item.format === 'wav' ? 'wav' : 'mp3';
+    a.download = generatePlayVearFileName(item.script, ext, item.createdAt);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    console.error('Download error:', err);
+  }
+}
+
+// ======================== VIDEO STORAGE (LOCAL DEVICE CACHE) ========================
+
+/**
+ * Fetch video blob either directly or via proxy to guarantee binary caching in IndexedDB
+ */
+async function fetchVideoAsBlob(videoUrl: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(videoUrl);
+    if (res.ok) {
+      return await res.blob();
+    }
+  } catch (err) {
+    console.warn('Direct fetch failed, trying proxy download for local cache:', err);
+  }
+
+  try {
+    const proxyUrl = `/api/download-video?url=${encodeURIComponent(videoUrl)}`;
+    const res = await fetch(proxyUrl);
+    if (res.ok) {
+      return await res.blob();
+    }
+  } catch (err) {
+    console.warn('Proxy video fetch also failed:', err);
+  }
+  return null;
+}
+
+/**
+ * Save and cache generated video into device's IndexedDB.
+ * Strictly local - no online database or server storage.
+ */
+export async function saveVideoToDevice(input: SaveVideoInput): Promise<HistoryVideoItem> {
+  const now = Date.now();
+  
+  // Reuse an already-downloaded Blob when available, otherwise fetch once for local IndexedDB caching
+  const blob =
+    input.videoBlob instanceof Blob && input.videoBlob.size > 0
+      ? input.videoBlob
+      : await fetchVideoAsBlob(input.videoUrl);
+
+  const newItem: HistoryVideoItem = {
+    id: `vid_${now}_${Math.random().toString(36).substring(2, 8)}`,
+    title: input.title || 'AI Presenter Video',
+    videoBlob: blob || undefined,
+    videoUrl: input.videoUrl,
+    thumbnailUrl: input.thumbnailUrl,
+    duration: input.duration || 12,
+    resolution: input.resolution || '720p',
+    model: input.model || 'PlayVear AI Video',
+    prompt: input.prompt || '',
+    metadata: input.metadata,
+    createdAt: now,
+    formattedDate: formatDate(now),
+  };
+
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VIDEO_STORE, 'readwrite');
+      const store = tx.objectStore(VIDEO_STORE);
+      const request = store.put(newItem);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  } catch (err) {
+    console.error('IndexedDB video save error:', err);
+    // Fallback: save metadata to localStorage if IndexedDB fails
+    const metaList = getFromLocalStorageVideos();
+    const safeItem = { ...newItem, videoBlob: undefined };
+    localStorage.setItem('playvear_video_history_meta', JSON.stringify([safeItem, ...metaList].slice(0, 20)));
+  }
+
+  // Dispatch custom event to notify components that history was updated
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('video-saved-to-history', { detail: newItem }));
+  }
+
+  return newItem;
+}
+
+function getFromLocalStorageVideos(): HistoryVideoItem[] {
+  try {
+    const data = localStorage.getItem('playvear_video_history_meta');
+    return data ? JSON.parse(data) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getAllVideosFromDevice(): Promise<HistoryVideoItem[]> {
+  try {
+    const db = await openDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction(VIDEO_STORE, 'readonly');
+      const store = tx.objectStore(VIDEO_STORE);
+      const request = store.getAll();
+      request.onsuccess = () => {
+        const items = (request.result as HistoryVideoItem[]) || [];
+        items.sort((a, b) => b.createdAt - a.createdAt);
+        resolve(items);
+      };
+      request.onerror = () => {
+        resolve(getFromLocalStorageVideos());
+      };
+    });
+  } catch {
+    return getFromLocalStorageVideos();
+  }
+}
+
+export async function deleteVideoFromDevice(id: string): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VIDEO_STORE, 'readwrite');
+      const store = tx.objectStore(VIDEO_STORE);
+      const request = store.delete(id);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  } catch {
+    const items = getFromLocalStorageVideos().filter((item) => item.id !== id);
+    localStorage.setItem('playvear_video_history_meta', JSON.stringify(items));
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('video-saved-to-history'));
+  }
+}
+
+export async function clearAllVideosFromDevice(): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VIDEO_STORE, 'readwrite');
+      const store = tx.objectStore(VIDEO_STORE);
+      const request = store.clear();
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  } catch {
+    localStorage.removeItem('playvear_video_history_meta');
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('video-saved-to-history'));
+  }
+}
+
+export async function downloadVideoMP4(item: HistoryVideoItem): Promise<void> {
+  try {
+    let downloadUrl = item.videoUrl;
+    let isBlobUrl = false;
+
+    if (item.videoBlob) {
+      downloadUrl = URL.createObjectURL(item.videoBlob);
+      isBlobUrl = true;
+    }
+
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    const cleanTitle = (item.title || 'playvear_video').replace(/[^a-zA-Z0-9_\u0980-\u09FF]/g, '_');
+    a.download = `${cleanTitle}_${item.id}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    if (isBlobUrl) {
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 2000);
+    }
+  } catch (err) {
+    console.error('Video download error:', err);
+  }
+}

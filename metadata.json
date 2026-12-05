@@ -1,0 +1,9 @@
+{
+  "name": "PlayVear Labs Base app user, admin,  Treasury",
+  "description": "PlayVear Labs - AI Voice Generator with authentic Bangladeshi character voices, custom voice cloning, and background music for content creators",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
