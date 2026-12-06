@@ -19,9 +19,7 @@ import { TextReviewStep } from './components/TextReviewStep';
 import { StyleStep } from './components/StyleStep';
 import { RenderingStep } from './components/RenderingStep';
 import { ReadyStep } from './components/ReadyStep';
-import { SettingsModal } from './components/SettingsModal';
 import { AlertCircle } from 'lucide-react';
-import { useBackButton } from '../utils/backHandler';
 
 import { flattenToSingleWords } from './utils/wordSplitter';
 
@@ -139,6 +137,9 @@ export default function App({
     resolution: effectiveTierRank >= 1 ? DEFAULT_STYLE.resolution || '1080p' : '720p',
   }));
   const [renderProgress, setRenderProgress] = useState(0);
+  const [renderStage, setRenderStage] = useState<'processing' | 'waiting' | 'queued' | 'rendering' | 'completed' | 'failed'>('processing');
+  const [renderStageMessage, setRenderStageMessage] = useState('Processing video...');
+  const [renderQueuePosition, setRenderQueuePosition] = useState(0);
   const [readyVideo, setReadyVideo] = useState<{
     previewUrl: string;
     downloadUrl?: string;
@@ -266,8 +267,6 @@ export default function App({
         body: JSON.stringify({
           words,
           overlays: ovIntervals,
-          userKey: sessionKey || undefined,
-          userKey2: sessionKey2 || undefined,
         }),
       });
       if (data?.errorCode === 'ACCESS_PASS_REQUIRED' || data?.errorCode === 'ACCESS_PASS_UPGRADE_REQUIRED') {
@@ -311,8 +310,6 @@ export default function App({
         body: JSON.stringify({
           words,
           duration: videoMetadata?.duration,
-          userKey: sessionKey || undefined,
-          userKey2: sessionKey2 || undefined,
         }),
       });
       if (data?.errorCode === 'ACCESS_PASS_REQUIRED' || data?.errorCode === 'ACCESS_PASS_UPGRADE_REQUIRED') {
@@ -354,8 +351,6 @@ export default function App({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           words,
-          userKey: sessionKey || undefined,
-          userKey2: sessionKey2 || undefined,
         }),
       });
       if (data?.errorCode === 'ACCESS_PASS_REQUIRED' || data?.errorCode === 'ACCESS_PASS_UPGRADE_REQUIRED') {
@@ -413,8 +408,6 @@ export default function App({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           words: baseWords,
-          userKey: sessionKey || undefined,
-          userKey2: sessionKey2 || undefined,
         }),
       });
 
@@ -593,7 +586,6 @@ export default function App({
           popMode: targetPopMode,
           duration: videoMetadata?.duration,
           overlays: resolvedOverlays,
-          userKey: sessionKey || sessionKey2 || undefined,
         }),
       });
 
@@ -774,8 +766,6 @@ export default function App({
           words,
           aspectRatio: targetAspect,
           duration: videoMetadata?.duration,
-          userKey: sessionKey || undefined,
-          userKey2: sessionKey2 || undefined,
           box: style.motionExplainerBox,
           isRegenerate: isActualRegen,
           variationSeed,
@@ -1140,12 +1130,7 @@ export default function App({
   };
   
   const [hasGroqKey, setHasGroqKey] = useState(false);
-  const [sessionKey, setSessionKey] = useState(() => localStorage.getItem('groq_key_1') || '');
-  const [sessionKey2, setSessionKey2] = useState(() => localStorage.getItem('groq_key_2') || '');
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [processingProgress, setProcessingProgress] = useState(0);
-
-  useBackButton(isSettingsOpen, () => setIsSettingsOpen(false), 20);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [needsVideoReattach, setNeedsVideoReattach] = useState(false);
   const [isReattachingVideo, setIsReattachingVideo] = useState(false);
@@ -1699,8 +1684,6 @@ export default function App({
           videoId: prepData.videoId,
           duration: prepData.duration,
           jobId: transcribeJobId,
-          userKey: sessionKey || undefined,
-          userKey2: sessionKey2 || undefined,
         }),
       });
 
@@ -1744,9 +1727,9 @@ export default function App({
         let rawErrMsg = '';
         let errCode = '';
         let userFacingMsg = GENERIC_USER_ERROR;
-        if (result.requiresKey || (!hasGroqKey && !sessionKey)) {
+        if (result.requiresKey || !hasGroqKey) {
           errCode = result.errorCode || 'AC_GROQ_KEY_MISSING';
-          rawErrMsg = 'API Key required. Please enter your API key in the settings popup.';
+          rawErrMsg = 'API Key required in Secret Environment.';
           userFacingMsg = GENERIC_USER_ERROR;
         } else if (result.error) {
           errCode =
@@ -1965,11 +1948,14 @@ export default function App({
       setErrorMessage(null);
       setStep('rendering');
       setRenderProgress(10);
+      setRenderStage('processing');
+      setRenderStageMessage('Processing video & uploading...');
+      setRenderQueuePosition(0);
 
-      // Progress animation while FFmpeg processes in background
+      // Gentle initial progress animation until server FFmpeg reports live progress
       progressTimer = setInterval(() => {
-        setRenderProgress((prev) => (prev < 90 ? prev + Math.floor(Math.random() * 5 + 3) : 90));
-      }, 700);
+        setRenderProgress((prev) => (prev < 24 ? prev + Math.floor(Math.random() * 3 + 1) : prev));
+      }, 800);
 
       let renderResult: { previewUrl: string; downloadUrl?: string; filename: string; metadata?: { title: string; tags: string; hashtags: string } };
 
@@ -2139,8 +2125,12 @@ export default function App({
 
         // Poll async background render job so mobile/Cloud Run proxies never timeout on long FFmpeg runs
         if (data.async && data.jobId) {
+          if (progressTimer) {
+            clearInterval(progressTimer);
+            progressTimer = null;
+          }
           const jobId = data.jobId;
-          const maxPollMs = 6 * 60 * 1000;
+          const maxPollMs = 12 * 60 * 1000;
           const pollStartedAt = Date.now();
           let consecutivePollErrors = 0;
           let pollIteration = 0;
@@ -2190,7 +2180,28 @@ export default function App({
             }
 
             consecutivePollErrors = 0;
-            const st = pollRes.data;
+            const st = pollRes.data as any;
+            if (st?.stage) {
+              setRenderStage(st.stage);
+            }
+            if (st?.stageMessage) {
+              setRenderStageMessage(st.stageMessage);
+            } else if (st?.status === 'queued') {
+              setRenderStageMessage(
+                st.queuePosition
+                  ? `In Queue: Position #${st.queuePosition} (1-by-1 safe render)...`
+                  : 'In Queue: Waiting for active render...'
+              );
+            } else if (st?.status === 'waiting') {
+              setRenderStageMessage('Waiting for queue slot...');
+            } else if (st?.status === 'rendering') {
+              setRenderStageMessage(`Rendering video (${Math.round(st.progress || 0)}%)...`);
+            }
+
+            if (typeof st?.queuePosition === 'number') {
+              setRenderQueuePosition(st.queuePosition);
+            }
+
             if (typeof st?.progress === 'number') {
               setRenderProgress((prev) => Math.max(prev, Math.min(96, st.progress!)));
             }
@@ -2620,7 +2631,14 @@ export default function App({
         )}
 
         {/* Step 5: Rendering */}
-        {step === 'rendering' && <RenderingStep progress={renderProgress} />}
+        {step === 'rendering' && (
+          <RenderingStep
+            progress={renderProgress}
+            stage={renderStage}
+            stageMessage={renderStageMessage}
+            queuePosition={renderQueuePosition}
+          />
+        )}
 
         {/* Step 6: Ready for Download */}
         {step === 'ready' && readyVideo && (
@@ -2639,24 +2657,6 @@ export default function App({
           />
         )}
       </main>
-
-      {/* API Key Modal with Dual Key Rotation Support */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        hasEnvKey={hasGroqKey}
-        sessionKey={sessionKey}
-        sessionKey2={sessionKey2}
-        onSaveSessionKeys={(k1, k2) => {
-          setSessionKey(k1);
-          setSessionKey2(k2);
-          if (k1) localStorage.setItem('groq_key_1', k1);
-          else localStorage.removeItem('groq_key_1');
-          if (k2) localStorage.setItem('groq_key_2', k2);
-          else localStorage.removeItem('groq_key_2');
-          if (k1 || k2) setHasGroqKey(true);
-        }}
-      />
     </div>
   );
 }

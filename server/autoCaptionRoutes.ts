@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'node:fs';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Groq, toFile } from 'groq-sdk';
 import { fal } from '@fal-ai/client';
@@ -35,7 +35,10 @@ import {
 import { generateEcommerceAssSubtitles } from '../src/auto-caption/server/ecommerceRenderer';
 import { generatePodcastAssSubtitles } from '../src/auto-caption/server/podcastRenderer';
 import { generateAiAnimatedAssSubtitles } from '../src/auto-caption/server/aiAssGenerator';
-import { generateMotionExplainerPlan } from '../src/auto-caption/server/motionExplainerDirector';
+import {
+  generateMotionExplainerPlan,
+  getOpenRouterKeyPool,
+} from '../src/auto-caption/server/motionExplainerDirector';
 import {
   generateMotionExplainerAss,
   collectMotionExplainerIconOverlays,
@@ -67,24 +70,108 @@ const sfxDir = ensureSfxAssets();
 
 const execFileAsync = promisify(execFile);
 
-async function runFfmpegRender(ffmpegArgs: string[], timeoutMs = 600000): Promise<void> {
-  try {
-    await execFileAsync('ffmpeg', ffmpegArgs, {
-      timeout: timeoutMs,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-  } catch (err: any) {
-    const stderrText = String(err?.stderr || '').trim();
-    const tailStderr = stderrText
-      ? stderrText.split('\n').slice(-8).join(' | ')
-      : err?.killed
-      ? `FFmpeg timed out or was terminated (${err?.signal || 'SIGTERM'})`
-      : String(err?.message || 'FFmpeg execution failed').slice(0, 400);
-    console.error('[FFmpeg Render Failure]', tailStderr);
-    const wrapped = new Error(`FFmpeg render failed: ${tailStderr}`);
-    (wrapped as any).code = err?.code || 'AC_FFMPEG_RENDER_FAILED';
-    throw wrapped;
+async function runFfmpegRender(
+  ffmpegArgs: string[],
+  options?: {
+    timeoutMs?: number;
+    durationSec?: number;
+    onProgress?: (pct: number) => void;
   }
+): Promise<void> {
+  const timeoutMs = options?.timeoutMs ?? 660000;
+  const durationSec = Math.max(1, Number(options?.durationSec) || 15);
+  const onProgress = options?.onProgress;
+
+  await new Promise<void>((resolve, reject) => {
+    const argsWithProgress = ['-progress', 'pipe:1', ...ffmpegArgs];
+    const child = spawn('ffmpeg', argsWithProgress, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stderrTail = '';
+    let stdoutBuf = '';
+    let lastReportedPct = 55;
+    let lastReportAt = 0;
+    let settled = false;
+    let timedOut = false;
+
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+      }, 3000);
+    }, timeoutMs);
+
+    const finishError = (err: Error & { code?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      reject(err);
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+      const lines = stdoutBuf.split('\n');
+      stdoutBuf = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('out_time_us=') || trimmed.startsWith('out_time_ms=')) {
+          const val = Number(trimmed.split('=')[1]);
+          if (Number.isFinite(val) && val >= 0) {
+            const renderedSec = val / 1_000_000;
+            const pct = Math.min(
+              91,
+              Math.max(55, Math.round(55 + (renderedSec / durationSec) * 36))
+            );
+            const now = Date.now();
+            if (onProgress && (pct > lastReportedPct || now - lastReportAt >= 2000)) {
+              lastReportedPct = pct;
+              lastReportAt = now;
+              onProgress(pct);
+            }
+          }
+        }
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-6000);
+    });
+
+    child.on('error', (err: any) => {
+      const wrapped = new Error(`FFmpeg render failed: ${err?.message || 'spawn error'}`) as Error & {
+        code?: string;
+      };
+      wrapped.code = err?.code || 'AC_FFMPEG_RENDER_FAILED';
+      finishError(wrapped);
+    });
+
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      clearTimeout(killTimer);
+      if (code === 0 && !timedOut) {
+        settled = true;
+        resolve();
+        return;
+      }
+      const stderrClean = stderrTail.trim();
+      const tailStderr = timedOut
+        ? `FFmpeg timed out after ${Math.round(timeoutMs / 1000)}s (${signal || 'SIGTERM'})`
+        : stderrClean
+        ? stderrClean.split('\n').slice(-8).join(' | ')
+        : `FFmpeg exited with code ${code ?? 'null'} (${signal || 'unknown'})`;
+      console.error('[FFmpeg Render Failure]', tailStderr);
+      const wrapped = new Error(`FFmpeg render failed: ${tailStderr}`) as Error & { code?: string };
+      wrapped.code = timedOut ? 'AC_FFMPEG_TIMEOUT' : 'AC_FFMPEG_RENDER_FAILED';
+      settled = true;
+      reject(wrapped);
+    });
+  });
 }
 
 const RENDER_FONTS_DIR = path.join(os.tmpdir(), 'playvear_render_fonts');
@@ -715,12 +802,16 @@ export function registerAutoCaptionRoutes(
 
     const keys = getGroqKeyPool();
     const hasGroqKey = keys.length > 0;
+    const openrouterKeys = getOpenRouterKeyPool();
+    const hasOpenRouterKey = openrouterKeys.length > 0;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({
       status: 'ok',
-      provider: 'groq',
+      provider: hasOpenRouterKey ? 'openrouter+groq' : 'groq',
       hasGroqKey,
+      hasOpenRouterKey,
       keyCount: keys.length,
+      openrouterKeyCount: openrouterKeys.length,
       environment: process.env.NODE_ENV || 'development',
     }));
   });
@@ -3126,10 +3217,14 @@ export function registerAutoCaptionRoutes(
   });
 
   interface RenderJobEntry {
-    status: 'processing' | 'completed' | 'failed';
+    jobId: string;
+    status: 'processing' | 'waiting' | 'queued' | 'rendering' | 'completed' | 'failed';
     progress: number;
     stage: string;
+    stageMessage: string;
+    queuePosition: number;
     uid: string;
+    createdAt: number;
     updatedAt: number;
     result?: {
       success: true;
@@ -3142,19 +3237,167 @@ export function registerAutoCaptionRoutes(
     errorCode?: string;
     error?: string;
   }
-  const renderJobs = new Map<string, RenderJobEntry>();
+
+  class StrictSingleRenderQueue {
+    private queue: string[] = [];
+    private activeJobId: string | null = null;
+    private jobMap = new Map<string, RenderJobEntry>();
+    private runners = new Map<string, () => Promise<void>>();
+
+    public registerJob(entry: RenderJobEntry) {
+      this.jobMap.set(entry.jobId, entry);
+    }
+
+    public getJob(jobId: string): RenderJobEntry | undefined {
+      return this.jobMap.get(jobId);
+    }
+
+    public updateJob(jobId: string, patch: Partial<RenderJobEntry>) {
+      const prev = this.jobMap.get(jobId);
+      if (!prev) return;
+      const updated: RenderJobEntry = { ...prev, ...patch, updatedAt: Date.now() };
+
+      if (!patch.stageMessage) {
+        if (updated.status === 'completed') {
+          updated.stageMessage = 'Video rendering completed successfully!';
+        } else if (updated.status === 'failed') {
+          updated.stageMessage = updated.error || 'Video rendering failed.';
+        } else if (updated.status === 'queued') {
+          updated.stageMessage = updated.queuePosition === 1
+            ? 'In Queue: Position #1 (Next in line)...'
+            : `In Queue: Position #${updated.queuePosition} (Waiting for active render)...`;
+        } else if (updated.status === 'waiting') {
+          updated.stageMessage = 'Waiting for queue slot...';
+        } else if (updated.status === 'rendering') {
+          const pct = Math.round(updated.progress || 0);
+          if (updated.stage === 'preparing_media') {
+            updated.stageMessage = 'Preparing audio & motion graphics...';
+          } else if (updated.stage === 'finalizing') {
+            updated.stageMessage = 'Finalizing and encoding high-quality MP4...';
+          } else {
+            updated.stageMessage = `Rendering video (${pct}%)...`;
+          }
+        }
+      }
+
+      this.jobMap.set(jobId, updated);
+    }
+
+    public enqueueAsync(jobId: string, runner: () => Promise<void>) {
+      this.runners.set(jobId, runner);
+
+      if (!this.activeJobId && this.queue.length === 0) {
+        this.activeJobId = jobId;
+        this.updateJob(jobId, {
+          status: 'rendering',
+          stage: 'rendering',
+          stageMessage: 'Rendering video...',
+          queuePosition: 0,
+          progress: Math.max(25, this.jobMap.get(jobId)?.progress || 25),
+        });
+        void this.executeJob(jobId, runner);
+      } else {
+        this.queue.push(jobId);
+        this.refreshQueuePositions();
+      }
+    }
+
+    public async enqueueSync(jobId: string, runner: () => Promise<void>): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        const wrappedRunner = async () => {
+          try {
+            await runner();
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        };
+
+        this.enqueueAsync(jobId, wrappedRunner);
+      });
+    }
+
+    private refreshQueuePositions() {
+      for (let i = 0; i < this.queue.length; i++) {
+        const qId = this.queue[i];
+        const pos = i + 1;
+        const entry = this.jobMap.get(qId);
+        if (entry && entry.status !== 'completed' && entry.status !== 'failed' && entry.status !== 'rendering') {
+          const msg = pos === 1
+            ? 'In Queue: Position #1 (Next in line)...'
+            : `In Queue: Position #${pos} (Waiting for previous render)...`;
+          this.jobMap.set(qId, {
+            ...entry,
+            status: 'queued',
+            stage: 'queued',
+            queuePosition: pos,
+            stageMessage: msg,
+            progress: Math.max(entry.progress, Math.min(26, 20 - (pos - 1) * 2)),
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    }
+
+    private async executeJob(jobId: string, runner: () => Promise<void>) {
+      try {
+        await runner();
+      } catch (err: any) {
+        console.error(`[RenderQueue] Error executing job ${jobId}:`, err);
+        const entry = this.jobMap.get(jobId);
+        if (entry && entry.status !== 'completed' && entry.status !== 'failed') {
+          this.updateJob(jobId, {
+            status: 'failed',
+            stage: 'failed',
+            error: err instanceof Error ? err.message : String(err),
+            errorCode: 'AC_FFMPEG_RENDER_FAILED',
+          });
+        }
+      } finally {
+        this.runners.delete(jobId);
+        this.activeJobId = null;
+        this.refreshQueuePositions();
+
+        if (this.queue.length > 0) {
+          const nextJobId = this.queue.shift()!;
+          const nextRunner = this.runners.get(nextJobId);
+          if (nextRunner) {
+            this.activeJobId = nextJobId;
+            this.refreshQueuePositions();
+            this.updateJob(nextJobId, {
+              status: 'rendering',
+              stage: 'rendering',
+              stageMessage: 'Rendering video...',
+              queuePosition: 0,
+              progress: 28,
+            });
+            void this.executeJob(nextJobId, nextRunner);
+          } else {
+            this.refreshQueuePositions();
+          }
+        }
+      }
+    }
+
+    public pruneOldJobs() {
+      if (this.jobMap.size <= 50) return;
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      for (const [k, v] of this.jobMap.entries()) {
+        if (v.updatedAt < cutoff && this.activeJobId !== k && !this.queue.includes(k)) {
+          this.jobMap.delete(k);
+          this.runners.delete(k);
+        }
+      }
+    }
+  }
+
+  const singleRenderQueue = new StrictSingleRenderQueue();
   const updateRenderJob = (jobId: string, patch: Partial<RenderJobEntry>) => {
     if (!jobId) return;
-    const prev = renderJobs.get(jobId);
-    if (!prev) return;
-    renderJobs.set(jobId, { ...prev, ...patch, updatedAt: Date.now() });
+    singleRenderQueue.updateJob(jobId, patch);
   };
   const pruneOldRenderJobs = () => {
-    if (renderJobs.size <= 30) return;
-    const cutoff = Date.now() - 30 * 60 * 1000;
-    for (const [k, v] of renderJobs.entries()) {
-      if (v.updatedAt < cutoff) renderJobs.delete(k);
-    }
+    singleRenderQueue.pruneOldJobs();
   };
 
   app.all('/api/render-status', async (req, res) => {
@@ -3171,7 +3414,7 @@ export function registerAutoCaptionRoutes(
 
     const urlObj = new URL(req.url || '', 'http://localhost');
     const jobId = (urlObj.searchParams.get('jobId') || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const job = renderJobs.get(jobId);
+    const job = singleRenderQueue.getJob(jobId);
 
     if (!job || (job.uid && accessPass.uid && job.uid !== accessPass.uid && accessPass.uid !== 'dev')) {
       res.statusCode = 404;
@@ -3187,6 +3430,8 @@ export function registerAutoCaptionRoutes(
         status: 'completed',
         progress: 100,
         stage: 'completed',
+        stageMessage: 'Video rendering completed successfully!',
+        queuePosition: 0,
       }));
       return;
     }
@@ -3196,6 +3441,8 @@ export function registerAutoCaptionRoutes(
         status: 'failed',
         progress: job.progress,
         stage: 'failed',
+        stageMessage: job.stageMessage || job.error || 'Video rendering failed on server.',
+        queuePosition: 0,
         errorCode: job.errorCode || 'AC_FFMPEG_RENDER_FAILED',
         error: job.error || 'Video rendering failed on server.',
       }));
@@ -3203,9 +3450,11 @@ export function registerAutoCaptionRoutes(
     }
     res.end(JSON.stringify({
       success: true,
-      status: 'processing',
+      status: job.status,
       progress: job.progress,
       stage: job.stage,
+      stageMessage: job.stageMessage || (job.status === 'queued' ? `In Queue: Position #${job.queuePosition}` : 'Rendering video...'),
+      queuePosition: job.queuePosition || 0,
     }));
   });
 
@@ -3421,11 +3670,15 @@ export function registerAutoCaptionRoutes(
       const asyncJobId = wantsAsync ? `rnd_${renderId}` : '';
       if (asyncJobId) {
         pruneOldRenderJobs();
-        renderJobs.set(asyncJobId, {
+        singleRenderQueue.registerJob({
+          jobId: asyncJobId,
           status: 'processing',
+          stage: 'processing',
+          stageMessage: 'Processing video & preparing assets...',
           progress: 15,
-          stage: 'preparing',
+          queuePosition: 0,
           uid: accessPass.uid || '',
+          createdAt: Date.now(),
           updatedAt: Date.now(),
         });
         responseSent = true;
@@ -3436,6 +3689,10 @@ export function registerAutoCaptionRoutes(
             async: true,
             jobId: asyncJobId,
             status: 'processing',
+            stage: 'processing',
+            stageMessage: 'Processing video & preparing assets...',
+            queuePosition: 0,
+            progress: 15,
           })
         );
       }
@@ -4269,7 +4526,7 @@ export function registerAutoCaptionRoutes(
             const icTrimDur = (span + 0.3).toFixed(3);
 
             parts.push(
-              `[${inputIdx}:v]format=rgba,scale=${wPx}:${hPx}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${wPx}:${hPx}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${icTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),fade=t=in:st=${sStr}:d=${inDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1[${icLabel}]`
+              `[${inputIdx}:v]format=rgba,scale=${wPx}:${hPx}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,pad=${wPx}:${hPx}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${icTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),fade=t=in:st=${sStr}:d=${inDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1[${icLabel}]`
             );
 
             let xExpr = `${ic.x}`;
@@ -4861,9 +5118,9 @@ export function registerAutoCaptionRoutes(
           ffmpegArgs.push(
             '-filter_complex', filterParts.join(';'),
             '-map', '[vout]', ...audioMaps,
-            '-sws_flags', 'bicubic',
+            '-sws_flags', 'bilinear',
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'veryfast', '-crf', '17', '-r', '30', '-g', '60',
+            '-preset', 'superfast', '-crf', '18', '-threads', '0', '-r', '30', '-g', '60',
             '-pix_fmt', 'yuv420p',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-shortest',
@@ -4871,7 +5128,12 @@ export function registerAutoCaptionRoutes(
             outputPath
           );
 
-          await runFfmpegRender(ffmpegArgs);
+          await runFfmpegRender(ffmpegArgs, {
+            durationSec: videoDuration,
+            onProgress: (pct) => {
+              if (asyncJobId) updateRenderJob(asyncJobId, { progress: pct, stage: 'rendering_video' });
+            },
+          });
         } else if (isRingMode) {
           const ringScale = tw / 1080;
           const ringW = Math.round((RING_SPRITE_W * ringScale) / 2) * 2;
@@ -4939,9 +5201,9 @@ export function registerAutoCaptionRoutes(
           ffmpegArgs.push(
             '-filter_complex', filterParts.join(';'),
             '-map', '[vout]', ...audioMaps,
-            '-sws_flags', 'bicubic',
+            '-sws_flags', 'bilinear',
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'veryfast', '-crf', '17', '-r', '30', '-g', '60',
+            '-preset', 'superfast', '-crf', '18', '-threads', '0', '-r', '30', '-g', '60',
             '-pix_fmt', 'yuv420p',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-shortest',
@@ -4952,7 +5214,12 @@ export function registerAutoCaptionRoutes(
           if (asyncJobId) {
             updateRenderJob(asyncJobId, { progress: 55, stage: 'rendering_video' });
           }
-          await runFfmpegRender(ffmpegArgs);
+          await runFfmpegRender(ffmpegArgs, {
+            durationSec: videoDuration,
+            onProgress: (pct) => {
+              if (asyncJobId) updateRenderJob(asyncJobId, { progress: pct, stage: 'rendering_video' });
+            },
+          });
         } else {
           // Standard / AI Animated / Motion Explainer / Paragraph / Note / Offer Card / Podcast rendering mode
           const filterParts: string[] = [];
@@ -5028,12 +5295,8 @@ export function registerAutoCaptionRoutes(
             }
             if (expr !== '0') {
               const yRatio = zoomAspectRatio === '16:9' ? '0.04' : '0.02';
-              normalCloseupStage = `,scale=w='trunc(iw*(1+(${expr}))/2)*2':h='trunc(ih*(1+(${expr}))/2)*2':eval=frame,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${yRatio}'`;
+              normalCloseupStage = `,scale=w='trunc(iw*(1+(${expr}))/2)*2':h='trunc(ih*(1+(${expr}))/2)*2':eval=frame:flags=fast_bilinear,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${yRatio}'`;
             }
-          } else if (useNormalDirector && !zoomStage) {
-            const breathYRatio = zoomAspectRatio === '16:9' ? '0.03' : '0.02';
-            const breathExpr = '0.032*0.5*(1-cos(PI*t/3.2))';
-            normalCloseupStage = `,scale=w='trunc(iw*(1+${breathExpr})/2)*2':h='trunc(ih*(1+${breathExpr})/2)*2':eval=frame,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${breathYRatio}'`;
           }
           const activeNormalZoom = isNormalPresenterStaticLocked
             ? ''
@@ -5165,9 +5428,9 @@ export function registerAutoCaptionRoutes(
           ffmpegArgs.push(
             '-filter_complex', filterParts.join(';'),
             '-map', '[vout]', ...audioMaps,
-            '-sws_flags', 'bicubic',
+            '-sws_flags', 'bilinear',
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'veryfast', '-crf', '17', '-r', '30', '-g', '60',
+            '-preset', 'superfast', '-crf', '18', '-threads', '0', '-r', '30', '-g', '60',
             '-pix_fmt', 'yuv420p',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-shortest',
@@ -5178,7 +5441,12 @@ export function registerAutoCaptionRoutes(
           if (asyncJobId) {
             updateRenderJob(asyncJobId, { progress: 55, stage: 'rendering_video' });
           }
-          await runFfmpegRender(ffmpegArgs);
+          await runFfmpegRender(ffmpegArgs, {
+            durationSec: videoDuration,
+            onProgress: (pct) => {
+              if (asyncJobId) updateRenderJob(asyncJobId, { progress: pct, stage: 'rendering_video' });
+            },
+          });
         }
       } finally {
         if (ringRgbaPath) try { if (fs.existsSync(ringRgbaPath)) fs.unlinkSync(ringRgbaPath); } catch {}
@@ -5267,10 +5535,10 @@ export function registerAutoCaptionRoutes(
       };
 
       if (asyncJobId) {
-        void executeRenderPipeline();
+        singleRenderQueue.enqueueAsync(asyncJobId, executeRenderPipeline);
         return;
       }
-      await executeRenderPipeline();
+      await singleRenderQueue.enqueueSync(`sync_${renderId}`, executeRenderPipeline);
     } catch (err: any) {
       console.error('Render error:', err);
       try { if (fs.existsSync(assPath)) fs.unlinkSync(assPath); } catch {}

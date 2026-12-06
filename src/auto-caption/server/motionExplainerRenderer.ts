@@ -1151,14 +1151,14 @@ export async function collectMotionExplainerIconOverlays(
     }
   }
 
-  // Keep filtergraph lean on container while supporting rich progressive multi-entity lists (max 48 overlays)
-  if (collected.length <= 48) {
+  // Keep filtergraph lean on container while supporting rich progressive multi-entity lists (max 36 overlays)
+  if (collected.length <= 36) {
     return collected;
   }
 
   const indexed = collected.map((item, idx) => ({ item, idx }));
   indexed.sort((a, b) => b.item.priority - a.item.priority || a.item.start - b.item.start);
-  const keptIndices = new Set(indexed.slice(0, 48).map((x) => x.idx));
+  const keptIndices = new Set(indexed.slice(0, 36).map((x) => x.idx));
   return collected.filter((_, idx) => keptIndices.has(idx));
 }
 

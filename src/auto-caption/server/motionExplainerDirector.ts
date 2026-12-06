@@ -142,6 +142,18 @@ const ALLOWED_CAPTION_OUT_ANIMS: MotionExplainerCaptionOutAnim[] = [
   'blur_out',
 ];
 
+const cleanSecretKey = (raw?: string): string =>
+  (raw || '').trim().replace(/^["']|["']$/g, '').trim();
+
+const isPlaceholderKey = (k: string): boolean =>
+  !k || /^(MY_|YOUR_|REPLACE_|ENTER_|PLACEHOLDER)/i.test(k);
+
+export function getOpenRouterKeyPool(): string[] {
+  const clean = cleanSecretKey(process.env.OPENROUTER_API_KEY);
+  if (isPlaceholderKey(clean)) return [];
+  return [clean];
+}
+
 function getGroqKeyPool(userKey?: string, userKey2?: string): string[] {
   const candidates = [
     userKey,
@@ -155,9 +167,16 @@ function getGroqKeyPool(userKey?: string, userKey2?: string): string[] {
   ];
   const unique: string[] = [];
   for (const k of candidates) {
-    const clean = (k || '').trim();
-    // Exclude Gemini keys (starting with AIza) from the Groq SDK pool
-    if (clean && !clean.startsWith('AIza') && !unique.includes(clean)) unique.push(clean);
+    const clean = cleanSecretKey(k);
+    // Exclude Gemini / OpenRouter keys from the Groq SDK pool
+    if (
+      !isPlaceholderKey(clean) &&
+      !clean.startsWith('AIza') &&
+      !clean.startsWith('sk-or-') &&
+      !unique.includes(clean)
+    ) {
+      unique.push(clean);
+    }
   }
   return unique;
 }
@@ -839,7 +858,134 @@ function extractImportantWords(text: string, aiProvided?: unknown): string[] {
 }
 
 const GENERIC_INVENTED_TEXT_REGEX =
-  /^(?:মূল ধারণা ও বিশ্লেষণ|ভিজ্যুয়াল এক্সপ্লেনার|মূল বিষয়বস্তু|মূল ফলাফল|মূল গ্রোথ \/ প্রভাব|উন্নত সমাধান|গুরুত্বপূর্ণ পয়েন্ট|পয়েন্ট \d+|টিপস \d+|ধাপ \d+|step \d+|point \d+|tips? \d+|introduction|summary|overview)$/i;
+  /^(?:মূল ধারণা ও বিশ্লেষণ|ভিজ্যুয়াল এক্সপ্লেনার|মূল বিষয়বস্তু|মূল ফলাফল|মূল গ্রোথ \/ প্রভাব|উন্নত সমাধান|গুরুত্বপূর্ণ পয়েন্ট|পয়েন্ট \d+|টিপস \d+|ধাপ \d+|step \d+|point \d+|tips? \d+|introduction|summary|overview|impact metric|key takeaway|before|after)$/i;
+
+function normalizeScriptPhraseForMatch(raw: string): string {
+  return (raw || '')
+    .replace(/[।,!?'"()[\]{}:;–—•·\-_/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function extractSpokenPercentFromWords(sceneWords: WordItem[]): number | null {
+  const joined = sceneWords.map((w) => w.word).join(' ');
+  const ascii = joined.replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+  const pctMatch = ascii.match(/\b(\d{1,3})\s*(?:%|percent|শতাংশ|পার্সেন্ট)\b/i);
+  if (pctMatch) {
+    const val = Number(pctMatch[1]);
+    if (val >= 1 && val <= 100) return val;
+  }
+  return null;
+}
+
+function enforceStrictScriptText(params: {
+  candidate?: string;
+  sceneWords: WordItem[];
+  allWords: WordItem[];
+  isOptional?: boolean;
+  maxChars?: number;
+  maxFallbackWords?: number;
+  avoidText?: string;
+}): string {
+  const {
+    candidate,
+    sceneWords,
+    allWords,
+    isOptional = false,
+    maxChars = 44,
+    maxFallbackWords = 4,
+    avoidText = '',
+  } = params;
+
+  const cleanCand = String(candidate || '').replace(/[\r\n]+/g, ' ').trim().slice(0, maxChars);
+  const avoidNorm = normalizeScriptPhraseForMatch(avoidText);
+  const wordPool = sceneWords.length > 0 ? sceneWords : allWords;
+
+  const buildFallbackSlice = (): string => {
+    if (isOptional || wordPool.length === 0) return '';
+    return wordPool
+      .slice(0, maxFallbackWords)
+      .map((w) => w.word)
+      .join(' ')
+      .trim()
+      .slice(0, maxChars);
+  };
+
+  if (!cleanCand || GENERIC_INVENTED_TEXT_REGEX.test(cleanCand)) {
+    return buildFallbackSlice();
+  }
+
+  const candNorm = normalizeScriptPhraseForMatch(cleanCand);
+  if (!candNorm || (avoidNorm && candNorm === avoidNorm)) {
+    return buildFallbackSlice();
+  }
+
+  const sceneNorm = normalizeScriptPhraseForMatch(sceneWords.map((w) => w.word).join(' '));
+  const fullNorm = normalizeScriptPhraseForMatch(allWords.map((w) => w.word).join(' '));
+
+  if (sceneNorm.includes(candNorm) || fullNorm.includes(candNorm)) {
+    return cleanCand;
+  }
+
+  const candTokens = candNorm.split(/\s+/).filter(Boolean);
+  if (candTokens.length === 0) return buildFallbackSlice();
+
+  const poolTokens = allWords.map((w) => normalizeSyncToken(w.word)).filter(Boolean);
+  const sceneTokens = sceneWords.map((w) => normalizeSyncToken(w.word)).filter(Boolean);
+
+  const tokenMatchesPool = (tok: string): boolean => {
+    if (!tok) return false;
+    for (const st of sceneTokens) {
+      if (st === tok || tokensRootMatch(tok, st) >= 0.85) return true;
+    }
+    for (const pt of poolTokens) {
+      if (pt === tok || tokensRootMatch(tok, pt) >= 0.85) return true;
+    }
+    return false;
+  };
+
+  let matchedCount = 0;
+  for (const t of candTokens) {
+    if (tokenMatchesPool(t)) matchedCount++;
+  }
+
+  if (matchedCount === candTokens.length) {
+    return cleanCand;
+  }
+
+  if (isOptional) {
+    return '';
+  }
+
+  const matchedIndices: number[] = [];
+  wordPool.forEach((w, idx) => {
+    const wt = normalizeSyncToken(w.word);
+    if (!wt) return;
+    if (candTokens.some((ct) => wt === ct || tokensRootMatch(ct, wt) >= 0.85)) {
+      matchedIndices.push(idx);
+    }
+  });
+
+  if (matchedIndices.length > 0) {
+    const startIdx = matchedIndices[0];
+    const endIdx = Math.min(
+      wordPool.length,
+      Math.max(startIdx + 1, Math.min(startIdx + maxFallbackWords, matchedIndices[matchedIndices.length - 1] + 1))
+    );
+    const extracted = wordPool
+      .slice(startIdx, endIdx)
+      .map((w) => w.word)
+      .join(' ')
+      .trim()
+      .slice(0, maxChars);
+    if (extracted && (!avoidNorm || normalizeScriptPhraseForMatch(extracted) !== avoidNorm)) {
+      return extracted;
+    }
+  }
+
+  return buildFallbackSlice();
+}
 
 interface ExplainerPlanNormalizeOptions {
   isRegenerate?: boolean;
@@ -935,7 +1081,8 @@ function buildFallbackExplainerPlan(
     );
     const textChunk = chunk.map((w) => w.word).join(' ').trim();
     const isQuestion = /[?？]|কেন|কিভাবে|কীভাবে|কী/i.test(textChunk);
-    const hasNumbers = /\d|[০-৯]|%|টাকা|ডলার|শতাংশ/i.test(textChunk);
+    const spokenPercent = extractSpokenPercentFromWords(chunk);
+    const hasNumbers = spokenPercent !== null;
 
     const chunkVisualHit = detectLargeVisualSubject(textChunk);
     const enumeratedEntities = extractEnumeratedParts(textChunk);
@@ -1198,7 +1345,10 @@ function buildFallbackExplainerPlan(
       subtitle: undefined,
       topHeadline3d: template === 'headline' || sceneIdx % 2 === 0 || hasNumbers,
       layout3d: inferContextualLayout3d({ sceneKind, template, slots }),
-      statPercent: template === 'stat_highlight' || template === 'donut_gauge' ? 82 : undefined,
+      statPercent:
+        (template === 'stat_highlight' || template === 'donut_gauge') && spokenPercent !== null
+          ? spokenPercent
+          : undefined,
       statLabel: undefined,
       importantWords: extractImportantWords(textChunk),
       start: Number(sceneStart.toFixed(2)),
@@ -1353,25 +1503,25 @@ function normalizeExplainerPlan(
       (w) => (Number(w.end) || 0) >= start - 0.15 && (Number(w.start) || 0) <= end + 0.15
     );
 
-    let title = String(r.title || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 44);
-    if (GENERIC_INVENTED_TEXT_REGEX.test(title)) {
-      title = '';
-    }
-    if (!title) {
-      title = (sceneWords.length > 0 ? sceneWords : words)
-        .slice(0, 4)
-        .map((w) => w.word)
-        .join(' ')
-        .trim();
-    }
+    const title = enforceStrictScriptText({
+      candidate: r.title,
+      sceneWords,
+      allWords: words,
+      isOptional: false,
+      maxChars: 44,
+      maxFallbackWords: 4,
+    });
     if (!title) continue;
 
-    let subtitle = r.subtitle
-      ? String(r.subtitle).replace(/[\r\n]+/g, ' ').trim().slice(0, 56)
-      : undefined;
-    if (subtitle && GENERIC_INVENTED_TEXT_REGEX.test(subtitle)) {
-      subtitle = undefined;
-    }
+    const rawSubtitle = enforceStrictScriptText({
+      candidate: r.subtitle,
+      sceneWords,
+      allWords: words,
+      isOptional: true,
+      maxChars: 56,
+      avoidText: title,
+    });
+    const subtitle = rawSubtitle || undefined;
 
     const rawTpl = String(r.template || 'numbered_list').trim() as MotionExplainerTemplate;
     let template: MotionExplainerTemplate = ALLOWED_TEMPLATES.includes(rawTpl)
@@ -1442,6 +1592,13 @@ function normalizeExplainerPlan(
       template = 'image_showcase';
     }
 
+    if (
+      (template === 'stat_highlight' || template === 'donut_gauge') &&
+      extractSpokenPercentFromWords(sceneWords) === null
+    ) {
+      template = expandedRawSlots.length >= 2 ? 'numbered_list' : 'headline';
+    }
+
     const maxAllowedSlots = template === 'numbered_list' || template === 'timeline' ? 6 : 4;
     const rawSlots = expandedRawSlots.slice(0, maxAllowedSlots);
     const slots: MotionExplainerSlot[] = [];
@@ -1450,28 +1607,28 @@ function normalizeExplainerPlan(
     for (let s = 0; s < rawSlots.length; s++) {
       const rs = rawSlots[s];
       if (!rs) continue;
-      let label = String(rs.label || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 40);
-      if (GENERIC_INVENTED_TEXT_REGEX.test(label)) {
-        label = '';
-      }
-      if (!label) {
-        const slotWords = sceneWords.filter(
-          (w) => (Number(w.start) || 0) >= (Number(rs.revealAtSec) || start) - 0.2
-        );
-        label = (slotWords.length > 0 ? slotWords : sceneWords)
-          .slice(0, 3)
-          .map((w) => w.word)
-          .join(' ')
-          .trim();
-      }
+      const slotWordsNearReveal = sceneWords.filter(
+        (w) => (Number(w.start) || 0) >= (Number(rs.revealAtSec) || start) - 0.2
+      );
+      const label = enforceStrictScriptText({
+        candidate: rs.label,
+        sceneWords: slotWordsNearReveal.length > 0 ? slotWordsNearReveal : sceneWords,
+        allWords: words,
+        isOptional: false,
+        maxChars: 40,
+        maxFallbackWords: 3,
+      });
       if (!label) continue;
 
-      let sublabel = rs.sublabel
-        ? String(rs.sublabel).replace(/[\r\n]+/g, ' ').trim().slice(0, 46)
-        : undefined;
-      if (sublabel && GENERIC_INVENTED_TEXT_REGEX.test(sublabel)) {
-        sublabel = undefined;
-      }
+      const rawSublabel = enforceStrictScriptText({
+        candidate: rs.sublabel,
+        sceneWords,
+        allWords: words,
+        isOptional: true,
+        maxChars: 46,
+        avoidText: label,
+      });
+      const sublabel = rawSublabel || undefined;
 
       const iconCandidate = String(rs.iconId || '').trim();
       const iconId = EXPLAINER_ICON_IDS.has(iconCandidate)
@@ -1849,16 +2006,29 @@ function normalizeExplainerPlan(
         typeof r.layout3d === 'boolean'
           ? r.layout3d
           : inferContextualLayout3d({ sceneKind, template, slots }),
-      statPercent:
-        template === 'stat_highlight' || template === 'donut_gauge'
-          ? Math.max(8, Math.min(100, Math.round(Number(r.statPercent) || 82)))
-          : undefined,
-      statLabel:
-        (template === 'stat_highlight' || template === 'donut_gauge') &&
-        r.statLabel &&
-        !GENERIC_INVENTED_TEXT_REGEX.test(r.statLabel)
-          ? String(r.statLabel).trim().slice(0, 36)
-          : undefined,
+      statPercent: (() => {
+        if (template !== 'stat_highlight' && template !== 'donut_gauge') return undefined;
+        const spokenPct = extractSpokenPercentFromWords(sceneWords);
+        if (spokenPct !== null) {
+          const llmPct = Number(r.statPercent);
+          return Number.isFinite(llmPct) && llmPct >= 1 && llmPct <= 100
+            ? Math.round(llmPct)
+            : spokenPct;
+        }
+        return undefined;
+      })(),
+      statLabel: (() => {
+        if (template !== 'stat_highlight' && template !== 'donut_gauge') return undefined;
+        const cleanStatLbl = enforceStrictScriptText({
+          candidate: r.statLabel,
+          sceneWords,
+          allWords: words,
+          isOptional: true,
+          maxChars: 36,
+          avoidText: title,
+        });
+        return cleanStatLbl || undefined;
+      })(),
       importantWords: extractImportantWords(title, r.importantWords),
       start: Number(start.toFixed(2)),
       end: Number(end.toFixed(2)),
@@ -2075,6 +2245,7 @@ export async function generateMotionExplainerPlan(params: {
   const lastWordEnd = cleanWords[cleanWords.length - 1].end;
   const totalDur = Math.max(lastWordEnd, Number(duration) || lastWordEnd, 2.5);
   const keyPool = getGroqKeyPool(userKey, userKey2);
+  const openrouterKeyPool = getOpenRouterKeyPool();
 
   // Send the full spoken script and complete timestamped words (no truncation or word grouping)
   const fullSpokenScript = cleanWords.map((w) => w.word).join(' ');
@@ -2162,7 +2333,11 @@ ENTITY & VISUAL SCENE RULES:
    Ex: "Young Bangladeshi content creator at modern wooden studio desk with open laptop showing timeline, condenser mic, tripod DSLR, ring light, warm lighting." | "Scenic wide Bangladeshi river with shimmering water, leafy riverbank with coconut palms & bamboo, wooden country boat under golden sun."
 4. "customPngHint": English-only pixel spec ONLY, e.g. "800x800 px • Square shape • Aspect Ratio 1:1" or "100x100 px • Round shape • Aspect Ratio 1:1".
 
-SCRIPT-ONLY VISIBLE TEXT (NO HALLUCINATION): "title" (2-5 exact spoken words), "slots[].label" (1-5 exact spoken words/separated entity), optional "subtitle"/"sublabel"/"statLabel" ONLY from actual spoken words in that scene. Never invent "Step 1"/"Summary"/"মূল ধারণা" unless spoken.
+STRICT SCRIPT-ONLY VISIBLE TEXT (ZERO EXTRA / INVENTED TEXT):
+- EVERY visible text field ("title", "slots[].label", "importantWords", and optional "subtitle"/"sublabel"/"statLabel") MUST contain ONLY exact verbatim words copied word-for-word from the spoken transcript below (same language, same spelling).
+- NEVER invent, paraphrase, summarize, translate, or add ANY extra headings, labels, badges, or filler text that the speaker did not literally say (NO "Step 1", "Summary", "Key Point", "Before", "After", "Pros", "Cons", "Why?", "Impact", "মূল ধারণা", "সারাংশ", "উপসংহার", English labels on Bengali speech, etc.).
+- Design the motion graphics purely by arranging the speaker's exact spoken words into layouts, icons, and visual scenes. Omit or leave "" for "subtitle", "sublabel", and "statLabel" unless displaying remaining exact spoken words from that scene.
+- Only use "stat_highlight" or "donut_gauge" when the speaker literally spoke a percentage (1-100%) in that scene.
 
 TYPOGRAPHY & ANIMATION (VARY EVERY SCENE):
 - "fontFamily" from [${ALLOWED_FONTS.join(', ')}] (Ador Noakhali/Anek Bangla=bold hook; Baloo Da 2=playful; Mina=tech; Charukola Unicode=artistic; Kalpurush/Noto Serif Bengali=editorial; Hind Siliguri/Noto Sans Bengali=clean list; Galada=expressive).
@@ -2174,7 +2349,7 @@ TYPOGRAPHY & ANIMATION (VARY EVERY SCENE):
 - Align every slot "revealAtSec" to exact spoken word start within [scene start, scene end - 0.3].
 
 OUTPUT JSON ONLY (put "deepResearch" FIRST):
-{"deepResearch":{"coreThesis":"1-2 sentence thesis in script language","explanationParts":["Part 1","Part 2"],"namedEntities":[{"entity":"name","type":"animal|product|person|concept|place|brand","visualMode":"single_showcase|list_item","wordIndices":[4]}]},"themeName":"string","summary":"1-2 concise sentences","recommendedFont":"${exampleFont}","recommendedEnglishFont":"${exampleEnFont}","recommendedTheme":"${exampleTheme}","scenes":[{"sceneKind":"explainer|kinetic_caption","template":"${exampleTemplate}","shotMode":${filteredShotsPrompt[0]},"presenterAnim":"${promptPresAnims[0]}","pipCorner":"bottom_right","captionLayout":"word_pop|big_line","captionZone":"center|lower_mid|upper_mid","captionYPercent":52,"captionInAnim":"pop_bounce","captionOutAnim":"fade","paletteId":"${examplePalette}","fontFamily":"${exampleFont}","englishFontFamily":"${exampleEnFont}","titleScale":1.24,"bodyScale":0.96,"titleColor":"#ffffff","bodyColor":"#e2e8f0","importantColor":"#ffe600","accentColor":"#00f5d4","outlineColor":"#05070d","outlineWidth":1.8,"glowColor":"#00f5d4","glowStrength":8,"enterAnim":"${exampleEnterAnim}","iconMotion":"pop_bounce","topHeadline3d":true,"layout3d":true,"title":"2-5 exact spoken words","subtitle":"optional spoken words","statPercent":85,"statLabel":"optional spoken stat","importantWords":["key"],"start":0.0,"end":3.4,"slots":[{"label":"1-5 spoken words or entity","sublabel":"optional spoken words","operatorAfter":"+|-|×|÷|=","iconId":"svg_neural_net","fontSizeScale":1.05,"needsCustomPng":true,"recommendedMediaSize":"icon|large","customWord":"keyword","visualSubjectEn":"20-35 word rich English DSLR scene with subject, Bangladeshi setting/person if Bengali, signature props/tools, environment & lighting","customPngHint":"100x100 px • Square shape • Aspect Ratio 1:1","importantWords":["key"],"isImportant":true,"revealAtSec":0.5}]}]}`;
+{"deepResearch":{"coreThesis":"1-2 sentence thesis in script language","explanationParts":["Part 1","Part 2"],"namedEntities":[{"entity":"name","type":"animal|product|person|concept|place|brand","visualMode":"single_showcase|list_item","wordIndices":[4]}]},"themeName":"string","summary":"1-2 concise sentences","recommendedFont":"${exampleFont}","recommendedEnglishFont":"${exampleEnFont}","recommendedTheme":"${exampleTheme}","scenes":[{"sceneKind":"explainer|kinetic_caption","template":"${exampleTemplate}","shotMode":${filteredShotsPrompt[0]},"presenterAnim":"${promptPresAnims[0]}","pipCorner":"bottom_right","captionLayout":"word_pop|big_line","captionZone":"center|lower_mid|upper_mid","captionYPercent":52,"captionInAnim":"pop_bounce","captionOutAnim":"fade","paletteId":"${examplePalette}","fontFamily":"${exampleFont}","englishFontFamily":"${exampleEnFont}","titleScale":1.24,"bodyScale":0.96,"titleColor":"#ffffff","bodyColor":"#e2e8f0","importantColor":"#ffe600","accentColor":"#00f5d4","outlineColor":"#05070d","outlineWidth":1.8,"glowColor":"#00f5d4","glowStrength":8,"enterAnim":"${exampleEnterAnim}","iconMotion":"pop_bounce","topHeadline3d":true,"layout3d":true,"title":"2-5 exact spoken words from transcript","subtitle":"","importantWords":["exact spoken word"],"start":0.0,"end":3.4,"slots":[{"label":"1-5 exact spoken words from transcript","sublabel":"","operatorAfter":"","iconId":"svg_neural_net","fontSizeScale":1.05,"needsCustomPng":true,"recommendedMediaSize":"icon|large","customWord":"exact spoken keyword","visualSubjectEn":"20-35 word rich English DSLR scene for internal image generator only","customPngHint":"100x100 px • Square shape • Aspect Ratio 1:1","importantWords":["exact spoken word"],"isImportant":true,"revealAtSec":0.5}]}]}`;
 
   const validHints = Array.isArray(preservedSlotHints)
     ? preservedSlotHints.filter((h) => h && typeof h.label === 'string' && h.label.trim().length > 0).slice(0, 15)
@@ -2191,7 +2366,7 @@ OUTPUT JSON ONLY (put "deepResearch" FIRST):
       : '';
 
   const prompt = `Analyze this spoken script and storyboard ${totalDur.toFixed(1)}s (${aspectRatio})${isRegenerate ? ` [REGENERATION #${seed}: "${activeVariant.name}"]` : ''}.
-Fill "deepResearch" first, split single subjects to "image_showcase" and multi-items into separate slots, use ONLY spoken words for visible text.${preservedHintsBlock}
+STRICT REQUIREMENT: Use ONLY the exact verbatim words present in the spoken script below for EVERY visible title, slot label, and text element — do NOT add or invent ANY extra text, headings, translations, or filler words.${preservedHintsBlock}
 
 Spoken Script:
 "${fullSpokenScript}"
@@ -2343,6 +2518,141 @@ Return ONLY valid JSON:`;
   };
 
   let lastGroqNote = '';
+
+  // 0. OpenRouter Direct Path: Use google/gemini-2.5-flash when OPENROUTER_API_KEY or sk-or- key is configured
+  const extractOpenRouterContent = (orData: any): string => {
+    const content = orData?.choices?.[0]?.message?.content;
+    if (typeof content === 'string') return content.trim();
+    if (Array.isArray(content)) {
+      return content
+        .map((part: any) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+        .join('')
+        .trim();
+    }
+    return '';
+  };
+
+  const tryOpenRouterModel = async (
+    orKey: string,
+    orModel: string,
+    withStructuredParams: boolean
+  ): Promise<{ cand: RawExplainerPlan | null; status: number; errDetail?: string }> => {
+    const payload: Record<string, any> = {
+      model: orModel,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: prompt },
+      ],
+      temperature,
+      max_tokens: 8192,
+    };
+    if (withStructuredParams) {
+      payload.response_format = { type: 'json_object' };
+      payload.reasoning = { effort: 'low' };
+    }
+
+    const orResp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${orKey}`,
+        'HTTP-Referer': process.env.APP_URL || 'https://playvear.app',
+        'X-Title': 'PlayVear Labs Motion Explainer',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(45000),
+    });
+
+    if (!orResp.ok) {
+      const errText = await orResp.text().catch(() => '');
+      return {
+        cand: null,
+        status: orResp.status,
+        errDetail: errText.slice(0, 260),
+      };
+    }
+
+    const orData: any = await orResp.json();
+    const orText = extractOpenRouterContent(orData);
+    const orCand = parseJson(orText);
+    return { cand: orCand, status: orResp.status };
+  };
+
+  if (!parsed && openrouterKeyPool.length > 0) {
+    const preferredOpenRouterModels = [
+      'google/gemini-3-flash-preview',
+      'google/gemini-3.5-flash-lite',
+      'google/gemini-3.1-flash-lite',
+      'google/gemini-2.5-flash-lite',
+      'google/gemini-3.8-flash',
+    ];
+    let openRouterModels = [...preferredOpenRouterModels];
+    try {
+      const catResp = await fetch('https://openrouter.ai/api/v1/models', {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (catResp.ok) {
+        const catJson: any = await catResp.json();
+        const activeIds: string[] = Array.isArray(catJson?.data)
+          ? catJson.data.map((m: any) => String(m?.id || ''))
+          : [];
+        if (activeIds.length > 0) {
+          const activeSet = new Set(activeIds);
+          const dynamicGeminiFlash = activeIds.filter(
+            (id) =>
+              id.startsWith('google/gemini-') &&
+              /flash/i.test(id) &&
+              !/image|batch|free|omni|audio/i.test(id)
+          );
+          const prioritized = [
+            ...preferredOpenRouterModels.filter((id) => activeSet.has(id)),
+            ...dynamicGeminiFlash.filter((id) => !preferredOpenRouterModels.includes(id)),
+          ];
+          if (prioritized.length > 0) {
+            openRouterModels = prioritized;
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to verified active list
+    }
+
+    orLoop: for (let oIdx = 0; oIdx < openrouterKeyPool.length; oIdx++) {
+      const orKey = openrouterKeyPool[oIdx];
+      for (const orModel of openRouterModels) {
+        try {
+          console.log(`[MotionExplainer] Calling ${orModel} via OpenRouter (key #${oIdx + 1})...`);
+          let result = await tryOpenRouterModel(orKey, orModel, true);
+          if (!result.cand && result.status === 400) {
+            console.warn(
+              `[MotionExplainer] OpenRouter ${orModel} returned 400 with strict params, retrying plain JSON prompt...`
+            );
+            result = await tryOpenRouterModel(orKey, orModel, false);
+          }
+
+          if (result.cand && (totalDur < 12 || (result.cand.scenes?.length || 0) >= 2)) {
+            parsed = result.cand;
+            modelUsed = `${orModel} (OpenRouter)`;
+            console.log(
+              `[MotionExplainer] OpenRouter ${orModel} succeeded (${result.cand.scenes?.length || 0} scenes).`
+            );
+            break orLoop;
+          }
+
+          lastGroqNote = result.errDetail
+            ? `OpenRouter ${orModel} status=${result.status}: ${result.errDetail}`
+            : `OpenRouter ${orModel} returned ${result.cand ? `too few scenes (${result.cand.scenes?.length || 0})` : 'empty/invalid JSON'}`;
+          console.warn(`[MotionExplainer] ${lastGroqNote}`);
+
+          // Invalid auth key or insufficient credits — stop trying models on this key
+          if (result.status === 401 || result.status === 402 || result.status === 403) break;
+        } catch (orErr: any) {
+          lastGroqNote = `OpenRouter ${orModel} exception: ${orErr?.message || orErr}`;
+          console.warn(`[MotionExplainer] ${lastGroqNote}`);
+        }
+      }
+    }
+  }
 
   // Active Groq flagship models prioritized:
   // 1. openai/gpt-oss-120b (Flagship model on Developer Tier)

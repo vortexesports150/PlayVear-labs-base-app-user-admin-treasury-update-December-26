@@ -1921,6 +1921,10 @@ async function startServer() {
       status: 'ok',
       hasApiKey: Boolean(process.env.GEMINI_API_KEY),
       hasGroqKey: getBiometricGroqKeys().length > 0,
+      hasOpenRouterKey: Boolean(
+        (process.env.OPENROUTER_API_KEY || '').trim() &&
+          !/^(MY_|YOUR_)/i.test((process.env.OPENROUTER_API_KEY || '').trim().replace(/^["']|["']$/g, ''))
+      ),
       hasCartesiaPaidKey: Boolean(
         process.env.PAID_CARTESIA_API ||
         process.env.PAID_CARTESIA_API_KEY ||

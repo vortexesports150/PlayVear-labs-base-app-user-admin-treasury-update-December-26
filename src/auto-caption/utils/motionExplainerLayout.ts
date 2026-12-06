@@ -2230,7 +2230,7 @@ function computeBaseMotionExplainerSceneLayout(
     const pctFont = clamp(Math.round(36 * scaleUnit), 36, 120);
     const rawStatLabelFont = clamp(Math.round(23 * scaleUnit), 26, 76);
 
-    const metricLblText = scene.statLabel || rawSlots[0]?.label || 'Impact Metric';
+    const metricLblText = scene.statLabel || rawSlots[0]?.label || scene.title;
     const statLabelPos = finalizeTextSpec(
       {
         x: innerX,
