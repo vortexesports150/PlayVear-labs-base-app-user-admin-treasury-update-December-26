@@ -81,6 +81,10 @@ export default function App() {
   const [audioDuration, setAudioDuration] = useState<number | undefined>(undefined);
   const audioBase64Ref = useRef<string | null>(null);
   const audioDataUriRef = useRef<string | null>(null);
+  const generatedVoiceTimestampsRef = useRef<
+    Array<{ id?: string; word: string; start: number; end: number }> | null
+  >(null);
+  const generatedVoiceScriptRef = useRef<string>('');
   const [step2AudioData, setStep2AudioData] = useState<{ audio: string; name: string; script?: string } | null>(null);
   const [pendingStep3Voice, setPendingStep3Voice] = useState<{
     id: number;
@@ -90,6 +94,8 @@ export default function App() {
     format: 'mp3' | 'wav';
     fileName: string;
     autoMotionExplainer?: boolean;
+    scriptText?: string;
+    wordTimestamps?: Array<{ id?: string; word: string; start: number; end: number }>;
   } | null>(null);
 
 
@@ -977,9 +983,14 @@ export default function App() {
         : 'mp3';
       const blob = new Blob([byteArray], { type: resolvedMime });
 
-      // Save persistent base64 & data URI for Step 2 transfer & fallback playback
+      // Save persistent base64, data URI & spoken word timestamps (for Step 2/3 transfer)
       audioBase64Ref.current = data.audioBase64;
       audioDataUriRef.current = `data:${resolvedMime};base64,${data.audioBase64}`;
+      generatedVoiceTimestampsRef.current =
+        isCartesiaEngine && Array.isArray(data.wordTimestamps) && data.wordTimestamps.length > 0
+          ? data.wordTimestamps
+          : null;
+      generatedVoiceScriptRef.current = normalizedScript;
 
       const newUrl = URL.createObjectURL(blob);
       const oldUrl = prevAudioUrlRef.current;
@@ -1088,6 +1099,8 @@ export default function App() {
     }
     audioBase64Ref.current = null;
     audioDataUriRef.current = null;
+    generatedVoiceTimestampsRef.current = null;
+    generatedVoiceScriptRef.current = '';
     setAudioDuration(undefined);
     setAudioUrl(null);
     setScript('');
@@ -1634,6 +1647,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   const fileName = generatePlayVearFileName(script, audioFormat);
+                  const activeVoiceScript = (generatedVoiceScriptRef.current || script).trim();
                   setPendingStep3Voice({
                     id: Date.now(),
                     audioUrl: audioUrl || undefined,
@@ -1642,6 +1656,11 @@ export default function App() {
                     format: audioFormat,
                     fileName,
                     autoMotionExplainer: true,
+                    scriptText: activeVoiceScript || undefined,
+                    wordTimestamps:
+                      generatedVoiceTimestampsRef.current && generatedVoiceTimestampsRef.current.length > 0
+                        ? generatedVoiceTimestampsRef.current
+                        : undefined,
                   });
                   setActiveMainTab('step3_autocaption');
                 }}

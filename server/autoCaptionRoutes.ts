@@ -24,6 +24,7 @@ import {
 } from '../src/auto-caption/server/ringVideoRenderer';
 import { generateNoteAssSubtitles } from '../src/auto-caption/server/noteVideoRenderer';
 import { computeOverlayBox } from '../src/auto-caption/utils/overlayHelper';
+import { alignTimedWordsToScript } from '../src/auto-caption/utils/scriptAlignment';
 import { generateAiCaptionPlan } from '../src/auto-caption/server/aiCaptionDirector';
 import { generateAiZoomPlan, buildDynamicZoomFilter } from '../src/auto-caption/server/aiZoomDirector';
 import { convertWordsToMixedBanglaEnglish } from '../src/auto-caption/server/englishMixDirector';
@@ -866,6 +867,8 @@ export function registerAutoCaptionRoutes(
       const transcribeJobId = typeof body.jobId === 'string'
         ? body.jobId.replace(/[^a-zA-Z0-9_-]/g, '')
         : '';
+      const scriptHint = typeof body.scriptHint === 'string' ? body.scriptHint.trim() : '';
+      const whisperPromptHint = scriptHint ? scriptHint.slice(0, 450) : undefined;
       setTranscribeJob(transcribeJobId, { stage: 'transcribing', progress: 42 });
 
       const keyPool = getGroqKeyPool(body.userKey, body.userKey2);
@@ -1300,13 +1303,13 @@ export function registerAutoCaptionRoutes(
         }
       }
 
-      let primaryRaw = await runWhisper(singlePassBuf, 'whisper-large-v3', 0.0);
+      let primaryRaw = await runWhisper(singlePassBuf, 'whisper-large-v3', 0.0, whisperPromptHint);
       let primaryParsed = primaryRaw
         ? parseGroqWhisperResult(primaryRaw, measuredDuration, 0)
         : { text: '', words: [], segmentsCount: 0, rootWordsCount: 0, lastEnd: 0 };
 
       if (measuredDuration >= 2.0 && primaryParsed.words.length < 2) {
-        const turboRaw = await runWhisper(singlePassBuf, 'whisper-large-v3-turbo', 0.2);
+        const turboRaw = await runWhisper(singlePassBuf, 'whisper-large-v3-turbo', 0.2, whisperPromptHint);
         if (turboRaw) {
           const turboParsed = parseGroqWhisperResult(turboRaw, measuredDuration, 0);
           if (turboParsed.words.length > primaryParsed.words.length) {
@@ -1364,7 +1367,13 @@ export function registerAutoCaptionRoutes(
 
       setTranscribeJob(transcribeJobId, { stage: 'refining', progress: 82 });
       console.log(`[Transcribe] Passing ${words.length} words (single-pass ${measuredDuration.toFixed(2)}s) through text refinement...`);
-      const dedupedWords = await refineBengaliWordsWithGroqLLM(words, rawText, keyPool, measuredDuration);
+      const refinedWords = await refineBengaliWordsWithGroqLLM(words, rawText, keyPool, measuredDuration);
+      const dedupedWords = scriptHint
+        ? alignWordsToVideoDuration(
+            alignTimedWordsToScript(refinedWords, scriptHint, measuredDuration),
+            measuredDuration
+          )
+        : refinedWords;
       setTranscribeJob(transcribeJobId, { stage: 'done', progress: 100 });
 
       res.setHeader('Content-Type', 'application/json');

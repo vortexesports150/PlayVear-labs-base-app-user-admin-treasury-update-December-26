@@ -18,6 +18,7 @@ import { cartesiaRotator } from './src/server/cartesiaKeyRotator';
 import { convertNumbersAndDatesToBanglaWords } from './src/utils/banglaNumberDateConverter';
 import { checkCelebrityProtection } from './src/utils/celebrityProtection';
 import { registerAutoCaptionRoutes } from './server/autoCaptionRoutes';
+import { buildWordTimestampsFromCartesia } from './src/auto-caption/utils/scriptAlignment';
 import {
   isR2Configured,
   createPresignedUploadUrl,
@@ -2516,43 +2517,158 @@ async function startServer() {
         return res.status(400).json({ error: 'Something error' });
       }
 
-      const cartesiaPayload: any = {
+      const baseCartesiaPayload: any = {
         model_id: 'sonic-3.6',
         transcript: formattedTranscript,
         voice: {
           mode: 'id',
           id: targetVoiceId,
         },
-        output_format: {
-          container: 'wav',
-          encoding: 'pcm_s16le',
-          sample_rate: 44100,
-        },
         language: 'bn',
         generation_config: { speed: effectiveSpeed },
         ...(effectiveEmotions && effectiveEmotions.length > 0 ? { emotion: effectiveEmotions } : {}),
       };
 
-      const response = await fetch('https://api.cartesia.ai/tts/bytes', {
-        method: 'POST',
-        headers: {
-          'X-API-Key': effectiveApiKey,
-          'Cartesia-Version': '2024-06-10',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(cartesiaPayload),
-      });
+      let rawCartesiaBuffer: Buffer | null = null;
+      let rawInputMime = 'audio/wav';
+      let rawSampleRate = 44100;
+      const sseWords: string[] = [];
+      const sseStart: number[] = [];
+      const sseEnd: number[] = [];
 
-      if (!response.ok) {
-        const errTxt = await response.text().catch(() => '');
-        console.error('[Cartesia V4 Paid TTS] API error:', response.status, errTxt.slice(0, 200));
-        return res.status(500).json({ error: 'Something error' });
+      // Attempt Cartesia /tts/sse first with add_timestamps: true so Step 3 skips transcription
+      try {
+        const sseResponse = await fetch('https://api.cartesia.ai/tts/sse', {
+          method: 'POST',
+          headers: {
+            'X-API-Key': effectiveApiKey,
+            'Cartesia-Version': '2025-04-16',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            ...baseCartesiaPayload,
+            output_format: {
+              container: 'raw',
+              encoding: 'pcm_s16le',
+              sample_rate: 44100,
+            },
+            add_timestamps: true,
+            use_normalized_timestamps: true,
+          }),
+        });
+
+        if (sseResponse.ok && sseResponse.body) {
+          const pcmChunks: Buffer[] = [];
+          const reader = sseResponse.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let sseBuffer = '';
+
+          const handleSseLine = (rawLine: string) => {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) return;
+            const jsonPart = line.slice(5).trim();
+            if (!jsonPart || jsonPart === '[DONE]') return;
+            try {
+              const evt = JSON.parse(jsonPart);
+              if (evt.type === 'chunk' && typeof evt.data === 'string' && evt.data) {
+                pcmChunks.push(Buffer.from(evt.data, 'base64'));
+              } else if (evt.type === 'timestamps' && evt.word_timestamps) {
+                const wt = evt.word_timestamps;
+                if (Array.isArray(wt.words)) {
+                  sseWords.push(...wt.words.map((w: any) => String(w ?? '')));
+                }
+                if (Array.isArray(wt.start)) {
+                  sseStart.push(...wt.start.map((n: any) => Number(n)));
+                }
+                if (Array.isArray(wt.end)) {
+                  sseEnd.push(...wt.end.map((n: any) => Number(n)));
+                }
+              }
+            } catch {
+              // Ignore malformed partial SSE frame
+            }
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+            let nlIdx: number;
+            while ((nlIdx = sseBuffer.indexOf('\n')) !== -1) {
+              handleSseLine(sseBuffer.slice(0, nlIdx));
+              sseBuffer = sseBuffer.slice(nlIdx + 1);
+            }
+          }
+          sseBuffer += decoder.decode();
+          if (sseBuffer.trim()) {
+            for (const rem of sseBuffer.split('\n')) {
+              handleSseLine(rem);
+            }
+          }
+
+          if (pcmChunks.length > 0) {
+            rawCartesiaBuffer = Buffer.concat(pcmChunks);
+            rawInputMime = 'audio/pcm;rate=44100';
+            rawSampleRate = 44100;
+          }
+        } else {
+          const sseErrTxt = await sseResponse.text().catch(() => '');
+          console.warn(
+            `[Cartesia V4 SSE] Falling back to /tts/bytes (${sseResponse.status}): ${sseErrTxt.slice(0, 160)}`
+          );
+        }
+      } catch (sseErr: any) {
+        console.warn('[Cartesia V4 SSE] Stream fallback to /tts/bytes:', sseErr?.message || sseErr);
       }
 
-      const audioArrayBuffer = await response.arrayBuffer();
-      const rawCartesiaBuffer = Buffer.from(audioArrayBuffer);
-      const normalizedCartesia = await normalizeVoiceAudioToMp3(rawCartesiaBuffer, 'audio/wav', 44100);
+      // Reliable fallback to /tts/bytes if SSE returned empty or rejected parameters
+      if (!rawCartesiaBuffer || rawCartesiaBuffer.length === 0) {
+        const response = await fetch('https://api.cartesia.ai/tts/bytes', {
+          method: 'POST',
+          headers: {
+            'X-API-Key': effectiveApiKey,
+            'Cartesia-Version': '2024-06-10',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            ...baseCartesiaPayload,
+            output_format: {
+              container: 'wav',
+              encoding: 'pcm_s16le',
+              sample_rate: 44100,
+            },
+          }),
+        });
+
+        if (!response.ok) {
+          const errTxt = await response.text().catch(() => '');
+          console.error('[Cartesia V4 Paid TTS] API error:', response.status, errTxt.slice(0, 200));
+          return res.status(500).json({ error: 'Something error' });
+        }
+
+        const audioArrayBuffer = await response.arrayBuffer();
+        rawCartesiaBuffer = Buffer.from(audioArrayBuffer);
+        rawInputMime = 'audio/wav';
+        rawSampleRate = 44100;
+      }
+
+      const normalizedCartesia = await normalizeVoiceAudioToMp3(
+        rawCartesiaBuffer,
+        rawInputMime,
+        rawSampleRate
+      );
       const audioBase64 = normalizedCartesia.audioBase64;
+
+      const wordTimestamps =
+        sseWords.length > 0 && sseStart.length > 0 && sseEnd.length > 0
+          ? buildWordTimestampsFromCartesia(
+              sseWords,
+              sseStart,
+              sseEnd,
+              normalizedScript,
+              normalizedCartesia.duration
+            )
+          : undefined;
 
       cartesiaRotator.recordUsage(formattedTranscript.length, true);
 
@@ -2569,6 +2685,7 @@ async function startServer() {
         isV4: true,
         engine: 'Cartesia AI Pro (Model V4 Paid)',
         processedScript: formattedTranscript,
+        ...(wordTimestamps && wordTimestamps.length > 0 ? { wordTimestamps } : {}),
       });
     } catch (err: any) {
       console.error('Cartesia generation server error:', err);

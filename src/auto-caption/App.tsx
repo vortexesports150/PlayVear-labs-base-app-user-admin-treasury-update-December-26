@@ -23,6 +23,7 @@ import { ReadyStep } from './components/ReadyStep';
 import { AlertCircle } from 'lucide-react';
 
 import { flattenToSingleWords } from './utils/wordSplitter';
+import { alignTimedWordsToScript } from './utils/scriptAlignment';
 
 import { getRecommendedStyleForAspectRatio, buildVideoMetadata, overrideVideoAspect, VideoMetadata } from './utils/videoAspectDetector';
 import {
@@ -87,6 +88,8 @@ export interface AutoCaptionAppProps {
     format: 'mp3' | 'wav';
     fileName: string;
     autoMotionExplainer?: boolean;
+    scriptText?: string;
+    wordTimestamps?: Array<{ id?: string; word: string; start: number; end: number }>;
   } | null;
   onConsumedVoiceImport?: () => void;
 }
@@ -1475,7 +1478,11 @@ export default function App({
   // Handle direct single-file upload (video or audio, max 160 MB / 1 min)
   const handleFileSelected = async (
     file: File,
-    options?: { preferMotionExplainer?: boolean }
+    options?: {
+      preferMotionExplainer?: boolean;
+      scriptText?: string;
+      wordTimestamps?: Array<{ id?: string; word: string; start: number; end: number }>;
+    }
   ) => {
     setErrorMessage(null);
 
@@ -1702,7 +1709,51 @@ export default function App({
         };
       });
 
-      // 3. Call backend transcription proxy using the SINGLE merged compressed videoId
+      const directTimestamps = Array.isArray(options?.wordTimestamps)
+        ? options.wordTimestamps
+            .map((w, idx) => ({
+              id: w.id || `w_${idx}`,
+              word: String(w.word || '').trim(),
+              start: Math.max(0, Number(w.start) || 0),
+              end: Math.max(0.06, Number(w.end) || 0.2),
+            }))
+            .filter((w) => w.word.length > 0)
+        : [];
+      const referenceScript = typeof options?.scriptText === 'string' ? options.scriptText.trim() : '';
+
+      if (directTimestamps.length > 0) {
+        // Cartesia V4 already includes exact spoken word timestamps -> skip Whisper completely!
+        setProcessingProgress(100);
+        const alignedDirect = referenceScript
+          ? alignTimedWordsToScript(directTimestamps, referenceScript, prepData.duration)
+          : directTimestamps;
+        const cleanedDirectWords = referenceScript
+          ? flattenToSingleWords(alignedDirect)
+          : correctBengaliWordsLocally(flattenToSingleWords(alignedDirect));
+
+        setErrorMessage(null);
+        pureWordsRef.current = cleanedDirectWords;
+        mixedWordsCacheRef.current = null;
+        emojiCacheRef.current = null;
+        offerCacheRef.current = null;
+        podcastCacheRef.current = null;
+        explainerPlanCacheRef.current = {};
+        setStyle((prev) => ({
+          ...prev,
+          autoMixEnglish: false,
+          emojiCues: null,
+          offerCues: null,
+          podcastTurns: null,
+          motionExplainerPlan: null,
+          explainerSavedAssets: undefined,
+        }));
+        setWords(cleanedDirectWords);
+        activeProjectIdRef.current = `proj_${prepData.videoId}_${Date.now()}`;
+        setStep('review_text');
+        return;
+      }
+
+      // 3. Call backend transcription proxy (and auto-align with Step 1 scriptHint when available, e.g., Gemini V2)
       const transcribeJobId = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       setProcessingProgress((prev) => Math.max(prev, 42));
 
@@ -1738,6 +1789,7 @@ export default function App({
           videoId: prepData.videoId,
           duration: prepData.duration,
           jobId: transcribeJobId,
+          ...(referenceScript ? { scriptHint: referenceScript } : {}),
         }),
       });
 
@@ -1756,9 +1808,13 @@ export default function App({
       }
 
       if (transOk && result.success && Array.isArray(result.words) && result.words.length > 0) {
-        // Words are transcribed by Whisper & refined into 100% Bengali script
+        // Words are transcribed by Whisper & aligned/refined into crisp script words
         setErrorMessage(null);
-        const cleanedPureWords = correctBengaliWordsLocally(flattenToSingleWords(result.words));
+        const cleanedPureWords = referenceScript
+          ? flattenToSingleWords(
+              alignTimedWordsToScript(result.words, referenceScript, result.duration || prepData.duration)
+            )
+          : correctBengaliWordsLocally(flattenToSingleWords(result.words));
         pureWordsRef.current = cleanedPureWords;
         mixedWordsCacheRef.current = null;
         emojiCacheRef.current = null;
@@ -1872,6 +1928,8 @@ export default function App({
         });
         await handleFileSelected(audioFile, {
           preferMotionExplainer: Boolean(payload.autoMotionExplainer),
+          scriptText: payload.scriptText,
+          wordTimestamps: payload.wordTimestamps,
         });
       } catch (err) {
         console.error('Failed to import Step 1 voice into Step 3:', err);
