@@ -81,7 +81,7 @@ export async function uploadFileToR2(
       success: false,
       r2NotConfigured: true,
       errorCode: 'R2_NOT_CONFIGURED',
-      error: presignData?.error || 'Cloudflare R2 storage is not configured.',
+      error: 'Cloud upload storage is not configured.',
     };
   }
 
@@ -147,7 +147,7 @@ export async function uploadFileToR2(
       finish({
         ok: false,
         status: 0,
-        error: 'Cloud upload was blocked or interrupted. Please check your internet connection and R2 CORS policy.',
+        error: 'Upload was blocked or interrupted. Please check your internet connection and try again.',
       });
     };
     xhr.ontimeout = () => {

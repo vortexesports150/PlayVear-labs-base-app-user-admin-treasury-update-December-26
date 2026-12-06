@@ -965,7 +965,7 @@ async function postJsonViaXHR<T = any>(
             // R2 unconfigured fallback for <= 30 MB
             if (blobToUpload.size > 30 * 1024 * 1024) {
               setIsVideoModalOpen(true);
-              throw new Error(`Cloudflare R2 storage must be configured for videos over 30MB.`);
+              throw new Error('Video upload over 30 MB is temporarily unavailable. Please select a smaller video.');
             }
             uploadedRemoteUrl = await uploadVideoToFalStorage(
               blobToUpload,

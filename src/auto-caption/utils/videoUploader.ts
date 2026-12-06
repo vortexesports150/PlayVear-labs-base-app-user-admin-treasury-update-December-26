@@ -1,11 +1,12 @@
 /**
- * Direct video uploader (up to 160 MB via Cloudflare R2 Presigned PUT, with <=30 MB fallback if R2 is unconfigured).
+ * Direct video uploader (up to 160 MB via cloud storage presigned PUT or direct OVH backend streaming).
  * Wakes up idle browser/proxy connections before streaming, detects stalls quickly,
  * tracks real upload progress, and polls server MP4 optimization if needed.
  */
 
 import { safeFetchJson, wakeUpConnection } from './apiClient';
 import { getFirebaseIdToken } from '../../lib/firebase';
+import { getApiUrl } from '../../utils/apiUrl';
 import { uploadFileToR2, MAX_VIDEO_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_MB } from '../../utils/r2Upload';
 
 export interface DirectUploadResult {
@@ -86,22 +87,13 @@ export async function uploadVideoDirect(
     return {
       success: false,
       errorCode: r2Upload.errorCode || 'AC_R2_UPLOAD_FAILED',
-      error: r2Upload.error || 'Could not upload video to cloud storage. Please try again.',
+      error: r2Upload.error || 'Could not upload video. Please try again.',
     };
-  } else {
-    // R2 not configured: enforce 30 MB Cloud Run direct limit
-    const LEGACY_MAX_BYTES = Math.round(30.5 * 1024 * 1024);
-    if (file.size > LEGACY_MAX_BYTES) {
-      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-      return {
-        success: false,
-        errorCode: 'AC_R2_REQUIRED',
-        error: `Cloudflare R2 storage must be configured for videos over 30 MB (selected: ${sizeMB} MB).`,
-      };
-    }
   }
 
-  const baseQueryUrl = `/api/prepare-video?filename=${encodeURIComponent(file.name || 'video.mp4')}`;
+  const baseQueryUrl = getApiUrl(
+    `/api/prepare-video?filename=${encodeURIComponent(file.name || 'video.mp4')}`
+  );
 
   // 3. Legacy direct upload fallback (only when R2 is not configured and file <= 30.5 MB)
   let safeBlob: Blob = file;
@@ -135,21 +127,21 @@ export async function uploadVideoDirect(
         resolve(res);
       };
 
-      // Stall watchdog: abort dead idle sockets in ~25s instead of hanging for 3 minutes
+      // Stall watchdog: abort dead idle sockets cleanly while allowing large direct uploads & transcodes
       const stallWatchdog = setInterval(() => {
         const now = Date.now();
-        if (!uploadDoneAt && now - lastActivityAt > 25000) {
+        if (!uploadDoneAt && now - lastActivityAt > 60000) {
           try { xhr.abort(); } catch {}
           finish({ ok: false, status: 0, data: { success: false } });
-        } else if (uploadDoneAt && now - uploadDoneAt > 45000) {
+        } else if (uploadDoneAt && now - lastActivityAt > 120000) {
           try { xhr.abort(); } catch {}
           finish({ ok: false, status: 408, data: { success: false } });
         }
-      }, 4000);
+      }, 5000);
 
       xhr.open('POST', url, true);
       xhr.withCredentials = true;
-      xhr.timeout = 120000;
+      xhr.timeout = 10 * 60 * 1000;
       if (idToken) {
         xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
       }
@@ -274,7 +266,7 @@ export async function uploadVideoDirect(
   }
 
   const canRetryLegacyBinary =
-    !usedR2Path && file.size <= Math.round(30.5 * 1024 * 1024);
+    !usedR2Path && file.size <= MAX_VIDEO_UPLOAD_BYTES;
 
   // Attempt 2: If Attempt 1 hit status 0 / timeout / 5xx / non-JSON, re-wake socket and retry with XHR Raw Binary
   if (
@@ -438,7 +430,7 @@ export async function uploadVideoDirect(
         return {
           success: false,
           errorCode: 'AC_PROXY_REJECTED_SIZE',
-          error: `Size limit exceeded or proxy rejected upload (${sizeMB} MB). Please try a video under 30 MB or enable Cloudflare R2 storage.`,
+          error: `Upload could not be completed (${sizeMB} MB). Please check your connection or try a smaller video.`,
         };
       }
       return {

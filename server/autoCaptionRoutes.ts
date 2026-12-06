@@ -2458,7 +2458,7 @@ export function registerAutoCaptionRoutes(
         if (!isR2Configured()) {
           res.statusCode = 503;
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ success: false, error: 'Cloudflare R2 storage is not configured.' }));
+          res.end(JSON.stringify({ success: false, error: 'Cloud storage is not configured.' }));
           return;
         }
         const validR2Key = validateOwnedR2Key(body.r2Key, access.uid);
@@ -3507,7 +3507,7 @@ export function registerAutoCaptionRoutes(
           if (!isR2Configured()) {
             res.statusCode = 503;
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ success: false, error: 'Cloudflare R2 storage is not configured.' }));
+            res.end(JSON.stringify({ success: false, error: 'Cloud storage is not configured.' }));
             return;
           }
           const validKey = validateOwnedR2Key(body.renderPayloadR2Key, accessPass.uid);

@@ -1839,6 +1839,8 @@ export default function App({
     isRenderingRef.current = true;
     let creditHold: UpfrontCreditHold | null = null;
     let progressTimer: ReturnType<typeof setInterval> | null = null;
+    let wakeLockSentinel: any = null;
+    let releaseWakeLockListener: (() => void) | null = null;
     const billDuration = Math.max(1, videoMetadata?.duration || 15);
     let totalCharge = 0;
 
@@ -1953,6 +1955,23 @@ export default function App({
       setRenderStage('processing');
       setRenderStageMessage('Processing video & uploading...');
       setRenderQueuePosition(0);
+
+      // Keep mobile screen awake while rendering when supported
+      const requestWakeLock = async () => {
+        try {
+          if (typeof navigator !== 'undefined' && (navigator as any).wakeLock?.request && document.visibilityState === 'visible') {
+            wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
+          }
+        } catch {}
+      };
+      void requestWakeLock();
+      const onVisWakeLock = () => {
+        if (document.visibilityState === 'visible' && isRenderingRef.current) {
+          void requestWakeLock();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisWakeLock);
+      releaseWakeLockListener = () => document.removeEventListener('visibilitychange', onVisWakeLock);
 
       // Gentle initial progress animation until server FFmpeg reports live progress
       progressTimer = setInterval(() => {
@@ -2125,23 +2144,48 @@ export default function App({
           throw err;
         }
 
-        // Poll async background render job so mobile/Cloud Run proxies never timeout on long FFmpeg runs
+        // Poll async background render job resiliently so mobile sleep, background tabs, or long queues never falsely fail
         if (data.async && data.jobId) {
           if (progressTimer) {
             clearInterval(progressTimer);
             progressTimer = null;
           }
           const jobId = data.jobId;
-          const maxPollMs = 12 * 60 * 1000;
+          const maxPollMs = 30 * 60 * 1000;
           const pollStartedAt = Date.now();
           let consecutivePollErrors = 0;
           let pollIteration = 0;
+
+          const waitPollInterval = (ms: number) =>
+            new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                document.removeEventListener('visibilitychange', onVisible);
+                resolve();
+              };
+              const onVisible = () => {
+                if (document.visibilityState === 'visible') {
+                  finish();
+                }
+              };
+              const timer = setTimeout(finish, ms);
+              document.addEventListener('visibilitychange', onVisible);
+            });
 
           while (Date.now() - pollStartedAt < maxPollMs) {
             pollIteration++;
             // Adaptive polling: starts at 2500ms, then 3500ms, then 4500ms to stay well below rate limits
             const pollDelay = pollIteration <= 2 ? 2500 : pollIteration <= 8 ? 3500 : 4500;
-            await new Promise((r) => setTimeout(r, pollDelay));
+            await waitPollInterval(pollDelay);
+
+            // Pause polling silently while phone/tab is backgrounded so mobile OS sleep doesn't burn error retries
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+              await waitPollInterval(15000);
+            }
+
             const pollRes = await safeFetchJson<RenderResp>(
               `/api/render-status?jobId=${encodeURIComponent(jobId)}`
             );
@@ -2156,7 +2200,7 @@ export default function App({
               if (isRateLimited) {
                 // Back off gently without sending extra retry/wake requests
                 console.warn('[RenderPoll] Rate limit detected, backing off for 6 seconds...');
-                await new Promise((r) => setTimeout(r, 6000));
+                await waitPollInterval(6000);
                 continue;
               }
 
@@ -2168,16 +2212,24 @@ export default function App({
                 err.errorCode = pollRes.data?.errorCode || 'AC_FFMPEG_RENDER_FAILED';
                 throw err;
               }
-              consecutivePollErrors++;
-              if (consecutivePollErrors >= 8) {
+
+              const isBackgroundNetworkPause =
+                typeof document !== 'undefined' &&
+                document.visibilityState === 'hidden' &&
+                pollRes.status === 0;
+
+              if (!isBackgroundNetworkPause) {
+                consecutivePollErrors++;
+              }
+
+              if (consecutivePollErrors >= 24) {
                 const err = new Error(
                   pollRes.data?.error || 'Connection lost while checking video render status.'
                 ) as Error & { errorCode?: string };
                 err.errorCode = pollRes.data?.errorCode || 'AC_RENDER_POLL_FAILED';
                 throw err;
               }
-              // Wait 2s before retry instead of hammering wakeUpConnection
-              await new Promise((r) => setTimeout(r, 2000));
+              await waitPollInterval(Math.min(5000, 1500 + consecutivePollErrors * 250));
               continue;
             }
 
@@ -2382,6 +2434,8 @@ export default function App({
       setStep('select_style');
     } finally {
       isRenderingRef.current = false;
+      try { releaseWakeLockListener?.(); } catch {}
+      try { await wakeLockSentinel?.release?.(); } catch {}
     }
   };
 

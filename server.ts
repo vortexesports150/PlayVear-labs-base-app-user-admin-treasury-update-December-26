@@ -6340,7 +6340,7 @@ RULES:
       return res.json({
         success: false,
         configured: false,
-        error: 'Cloudflare R2 storage is not configured in server environment.',
+        error: 'Cloud storage is not configured.',
       });
     }
 
@@ -6394,7 +6394,7 @@ RULES:
     if (!isR2Configured()) {
       return res.status(503).json({
         success: false,
-        error: 'Cloudflare R2 storage is not configured.',
+        error: 'Cloud storage is not configured.',
       });
     }
 
@@ -7029,8 +7029,8 @@ RULES:
   });
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
-  server.requestTimeout = 300000;
-  server.timeout = 300000;
+  server.requestTimeout = 600000;
+  server.timeout = 600000;
 
   const shutdown = () => {
     server.close(() => {
