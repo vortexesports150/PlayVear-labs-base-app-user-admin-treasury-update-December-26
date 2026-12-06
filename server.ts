@@ -1868,6 +1868,58 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Cross-Origin Resource Sharing (CORS) for hybrid Vercel frontend + OVH VPS backend
+  const extraAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      let isAllowedOrigin = extraAllowedOrigins.includes(origin);
+      if (!isAllowedOrigin) {
+        try {
+          const parsedOrigin = new URL(origin);
+          const host = parsedOrigin.hostname.toLowerCase();
+          if (
+            host === 'playvear.com' ||
+            host === 'www.playvear.com' ||
+            host.endsWith('.playvear.com') ||
+            host.endsWith('.vercel.app') ||
+            host.endsWith('.run.app') ||
+            host === 'localhost' ||
+            host === '127.0.0.1'
+          ) {
+            isAllowedOrigin = true;
+          }
+        } catch {}
+      }
+
+      if (isAllowedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, Range, Accept'
+        );
+        res.setHeader(
+          'Access-Control-Expose-Headers',
+          'Content-Range, Content-Length, Content-Disposition'
+        );
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    next();
+  });
+
   // Baseline security headers (omitting X-Frame-Options so AI Studio iframe embed works)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

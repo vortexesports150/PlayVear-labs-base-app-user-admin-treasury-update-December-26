@@ -13,6 +13,7 @@ import {
   Check,
 } from 'lucide-react';
 import { GenerationHistoryItem, UserProfile } from '../types';
+import { getApiUrl } from '../../utils/apiUrl';
 import { PlayvearIcon } from '../../components/PlayvearIcon';
 
 interface GeneratedVideosScreenProps {
@@ -68,7 +69,7 @@ export const GeneratedVideosScreen: React.FC<GeneratedVideosScreenProps> = ({
 
       // 2. Server attachment proxy fallback
       if (!downloaded) {
-        const proxyUrl = `/api/download-video?url=${encodeURIComponent(item.videoUrl)}&name=${encodeURIComponent(fileName)}`;
+        const proxyUrl = getApiUrl(`/api/download-video?url=${encodeURIComponent(item.videoUrl)}&name=${encodeURIComponent(fileName)}`);
         const link = document.createElement('a');
         link.href = proxyUrl;
         link.download = fileName;

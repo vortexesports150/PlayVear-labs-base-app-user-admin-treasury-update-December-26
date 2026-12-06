@@ -12,6 +12,7 @@ import { DEFAULT_STYLE } from './constants';
 import { renderSubtitledVideo } from './utils/videoRenderer';
 import { correctBengaliWordsLocally } from './utils/bengaliSpellCorrector';
 import { resolveOverlayIntervals } from './utils/overlayHelper';
+import { getApiUrl } from '../utils/apiUrl';
 
 import { UploadStep } from './components/UploadStep';
 import { TranscribingStep } from './components/TranscribingStep';
@@ -1263,7 +1264,7 @@ export default function App({
         title,
         step: step as 'review_text' | 'select_style',
         videoId,
-        videoUrl: videoUrl && !videoUrl.startsWith('blob:') ? videoUrl : (videoId ? `/api/video?id=video_${videoId}` : null),
+        videoUrl: videoUrl && !videoUrl.startsWith('blob:') ? getApiUrl(videoUrl) : (videoId ? getApiUrl(`/api/video?id=video_${videoId}`) : null),
         videoFilename: videoFile?.name || cleanFilename || undefined,
         videoFileSizeBytes,
         videoMetadata,
@@ -1328,8 +1329,9 @@ export default function App({
     const restoredFile = pendingRecentProject.videoFile || null;
     const restoredUrl = restoredFile
       ? URL.createObjectURL(restoredFile)
-      : pendingRecentProject.videoUrl ||
-        (pendingRecentProject.videoId ? `/api/video?id=video_${pendingRecentProject.videoId}` : null);
+      : pendingRecentProject.videoUrl
+        ? getApiUrl(pendingRecentProject.videoUrl)
+        : (pendingRecentProject.videoId ? getApiUrl(`/api/video?id=video_${pendingRecentProject.videoId}`) : null);
 
     setVideoFile(restoredFile);
     setVideoFileSizeBytes(pendingRecentProject.videoFileSizeBytes || restoredFile?.size || 0);
@@ -1598,7 +1600,7 @@ export default function App({
           : bufferedFile.size || 0
       );
       setVideoId(prepData.videoId);
-      setVideoUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`);
+      setVideoUrl(getApiUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`));
 
       const meta = buildVideoMetadata(
         prepData.width || 1080,
@@ -1972,7 +1974,7 @@ export default function App({
             setVideoFile(localRecovery);
             setNeedsVideoReattach(false);
             if (!videoUrl || !videoUrl.startsWith('blob:')) {
-              setVideoUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`);
+              setVideoUrl(getApiUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`));
             }
           }
         }
@@ -2087,7 +2089,7 @@ export default function App({
               setVideoFile(recoverableFile);
               setNeedsVideoReattach(false);
               if (!videoUrl || !videoUrl.startsWith('blob:')) {
-                setVideoUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`);
+                setVideoUrl(getApiUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`));
               }
               if (activeProjectIdRef.current) {
                 invalidateRecentProjectVideoCache(activeProjectIdRef.current);
@@ -2228,8 +2230,8 @@ export default function App({
         }
 
         renderResult = {
-          previewUrl: data.previewUrl,
-          downloadUrl: data.downloadUrl,
+          previewUrl: getApiUrl(data.previewUrl),
+          downloadUrl: data.downloadUrl ? getApiUrl(data.downloadUrl) : data.downloadUrl,
           filename: data.filename || 'subtitled_video.mp4',
           metadata: data.metadata,
         };

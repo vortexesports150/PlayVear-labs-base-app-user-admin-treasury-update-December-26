@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, RotateCcw, RefreshCw, Loader2, Copy, Check, Share2, ExternalLink } from 'lucide-react';
+import { getApiUrl } from '../../utils/apiUrl';
 
 interface ReadyStepProps {
   videoUrl: string;
@@ -195,7 +196,11 @@ export const ReadyStep: React.FC<ReadyStepProps> = ({
 
       // Prefer /api/video (inline stream) first, then fall back to /api/download if distinct
       const candidateUrls = Array.from(
-        new Set([videoUrl, downloadUrl].filter((u): u is string => Boolean(u && !u.startsWith('blob:'))))
+        new Set(
+          [videoUrl, downloadUrl]
+            .filter((u): u is string => Boolean(u && !u.startsWith('blob:')))
+            .map((u) => getApiUrl(u))
+        )
       );
 
       let lastError: Error | null = null;

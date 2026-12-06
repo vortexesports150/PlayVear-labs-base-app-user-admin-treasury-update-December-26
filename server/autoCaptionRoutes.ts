@@ -280,10 +280,11 @@ async function streamVideoFile(
 ) {
   try {
     const safeAttachmentName = path.basename(downloadName || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_') || 'video.mp4';
+    const existingCorsOrigin = res.getHeader?.('Access-Control-Allow-Origin');
     const baseHeaders: Record<string, string | number> = {
       'Content-Type': 'video/mp4',
       'Accept-Ranges': 'bytes',
-      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Origin': existingCorsOrigin ? String(existingCorsOrigin) : '*',
       'Cache-Control': 'no-store',
     };
     if (isAttachment) {

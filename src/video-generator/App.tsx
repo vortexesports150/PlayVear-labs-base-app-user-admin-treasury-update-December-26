@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
+import { getApiUrl } from '../utils/apiUrl';
 import {
   Plus,
   Mic,
@@ -1118,7 +1119,7 @@ export default function VideoGeneratorScreen({
 
       // Method 2: Server-side attachment proxy with Content-Disposition (guaranteed direct download)
       if (!downloaded) {
-        const proxyUrl = `/api/download-video?url=${encodeURIComponent(targetUrl)}&name=${encodeURIComponent(fileName)}`;
+        const proxyUrl = getApiUrl(`/api/download-video?url=${encodeURIComponent(targetUrl)}&name=${encodeURIComponent(fileName)}`);
         const link = document.createElement('a');
         link.href = proxyUrl;
         link.download = fileName;

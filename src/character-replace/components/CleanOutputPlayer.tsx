@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Play, Pause, CheckCircle2, RotateCcw, Loader2, Film } from 'lucide-react';
 import { KlingV4OutputFile } from '../types';
+import { getApiUrl } from '../../utils/apiUrl';
 
 interface CleanOutputPlayerProps {
   resultVideoUrl: string;
@@ -43,7 +44,7 @@ export const CleanOutputPlayer: React.FC<CleanOutputPlayerProps> = ({
     } catch (err) {
       console.warn('[PlayVear Labs] Client fetch download fallback to server proxy:', err);
       // 2. Server proxy fallback forces Content-Disposition attachment download inside app
-      const proxyUrl = `/api/fal/download?url=${encodeURIComponent(resultVideoUrl)}&name=${encodeURIComponent(fileName)}`;
+      const proxyUrl = getApiUrl(`/api/fal/download?url=${encodeURIComponent(resultVideoUrl)}&name=${encodeURIComponent(fileName)}`);
       
       const a = document.createElement('a');
       a.href = proxyUrl;
