@@ -4,6 +4,7 @@
  */
 
 import { getFirebaseIdToken } from '../../lib/firebase';
+import { getApiUrl } from '../../utils/apiUrl';
 
 export async function safeFetchJson<T = any>(
   url: string,
@@ -26,7 +27,8 @@ export async function safeFetchJson<T = any>(
           mergedHeaders.set('Authorization', `Bearer ${token}`);
         }
       }
-      const res = await fetch(url, {
+      const targetUrl = getApiUrl(url);
+      const res = await fetch(targetUrl, {
         credentials: 'include',
         cache: 'no-store',
         ...options,
@@ -156,7 +158,8 @@ async function pingStatusOnce(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`/api/status?ping=${Date.now()}`, {
+    const statusUrl = getApiUrl(`/api/status?ping=${Date.now()}`);
+    const res = await fetch(statusUrl, {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',

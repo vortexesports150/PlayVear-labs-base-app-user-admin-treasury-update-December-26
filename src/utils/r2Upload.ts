@@ -1,4 +1,5 @@
 import { getFirebaseIdToken } from '../lib/firebase';
+import { getApiUrl } from './apiUrl';
 
 export const MAX_VIDEO_UPLOAD_MB = 160;
 export const MAX_VIDEO_UPLOAD_BYTES = Math.round(160.5 * 1024 * 1024);
@@ -49,7 +50,8 @@ export async function uploadFileToR2(
   const cleanName = fileName || 'video.mp4';
   const contentType = file.type || 'video/mp4';
 
-  const presignRes = await fetch('/api/r2/presign-upload', {
+  const presignUrl = getApiUrl('/api/r2/presign-upload');
+  const presignRes = await fetch(presignUrl, {
     method: 'POST',
     credentials: 'include',
     headers: {
@@ -175,7 +177,8 @@ export async function uploadFileToR2(
 
 export async function getR2SignedReadUrl(objectKey: string): Promise<string> {
   const idToken = await getFirebaseIdToken().catch(() => null);
-  const res = await fetch('/api/r2/signed-read-url', {
+  const readUrl = getApiUrl('/api/r2/signed-read-url');
+  const res = await fetch(readUrl, {
     method: 'POST',
     credentials: 'include',
     headers: {
