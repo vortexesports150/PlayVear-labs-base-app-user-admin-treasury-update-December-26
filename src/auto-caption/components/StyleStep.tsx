@@ -1795,17 +1795,27 @@ export const StyleStep: React.FC<StyleStepProps> = ({
           />
           <div>
             <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-              <span>Use Green Screen Video</span>
+              <span>
+                {currentStyle.isAudioSource
+                  ? 'Use Studio Background'
+                  : 'Use Green Screen Video'}
+              </span>
             </span>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {isMotionExplainerMode
+              {currentStyle.isAudioSource
+                ? 'Applies Studio Gradient, Solid Color, Custom Image, or Background Clips behind your audio captions and graphics'
+                : isMotionExplainerMode
                 ? 'Chroma-keys green backdrop at $0 cost and composites your AI Motion Explainer canvas behind or in front of you'
                 : 'Chroma-keys green backdrop at $0 cost, swaps custom background, and renders 80px+ 3D animated-lighting text behind you'}
             </p>
           </div>
         </div>
         <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-semibold border border-emerald-500/30 shrink-0">
-          {isMotionExplainerMode ? 'BG Key · $0' : '2–3 Words · 3D'}
+          {currentStyle.isAudioSource
+            ? 'Studio BG · $0'
+            : isMotionExplainerMode
+            ? 'BG Key · $0'
+            : '2–3 Words · 3D'}
         </span>
       </label>
 
@@ -2164,7 +2174,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 : 'border-slate-800 bg-slate-950 text-emerald-300/80 hover:text-emerald-200 hover:border-emerald-500/40'
             }`}
           >
-            <span className="text-xs truncate">Green Screen 3D</span>
+            <span className="text-xs truncate">
+              {currentStyle.isAudioSource ? 'Studio BG 3D' : 'Green Screen 3D'}
+            </span>
           </button>
 
           <button
@@ -4189,17 +4201,20 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       className="w-4 h-4 accent-emerald-400 rounded cursor-pointer"
                     />
                     <span className="text-xs font-semibold text-white">
-                      Enable Green Screen Chroma-Key Backdrop ($0)
+                      {currentStyle.isAudioSource
+                        ? 'Enable Studio Background ($0)'
+                        : 'Enable Green Screen Chroma-Key Backdrop ($0)'}
                     </span>
                   </label>
                   <span className="text-[10px] font-mono text-emerald-300">
-                    $0 Chroma Key
+                    {currentStyle.isAudioSource ? '$0 Studio BG' : '$0 Chroma Key'}
                   </span>
                 </div>
 
                 {currentStyle.useGreenScreen && (
                   <div className="pt-3 border-t border-slate-800/80 space-y-4">
                     {/* Explicit Check-Marked Layer Placement Selector: Foreground vs Background */}
+                    {!currentStyle.isAudioSource && (
                     <div className="space-y-2">
                       <span className="text-xs font-semibold text-slate-200 block">
                         Explainer Layer Placement (Green Screen Presenter)
@@ -4276,6 +4291,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         </button>
                       </div>
                     </div>
+                    )}
 
                     {/* Studio Background Mode & All 8 Presets */}
                     <div className="pt-3 border-t border-slate-800/80 space-y-3">
@@ -5877,6 +5893,8 @@ export const StyleStep: React.FC<StyleStepProps> = ({
 
                 {/* Chroma Key Precision & Behind-Person Text Y Position */}
                 <div className="pt-3 border-t border-slate-800/80 space-y-3">
+                  {!currentStyle.isAudioSource && (
+                  <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-300">Chroma Key Color</span>
                     <div className="flex items-center gap-1.5">
@@ -5950,6 +5968,8 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       />
                     </div>
                   </div>
+                  </>
+                  )}
 
                   {/* 3D Text Position: Left / Right & Up / Down */}
                   <div className="pt-3 border-t border-slate-800/80 space-y-3">
@@ -6123,6 +6143,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   </div>
 
                   {/* Foreground Video Resize, Left/Right Move & Reset */}
+                  {!currentStyle.isAudioSource && (
                   <div className="pt-3 border-t border-slate-800/80 space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div>
@@ -6346,6 +6367,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       </div>
                     </div>
                   </div>
+                  )}
                 </div>
               </div>
 

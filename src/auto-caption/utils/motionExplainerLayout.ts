@@ -2643,6 +2643,10 @@ export function resolveExplainerDirectorConfig(
       typeof cfg?.use3dLayouts === 'boolean'
         ? cfg.use3dLayouts
         : Boolean(base.use3dLayouts),
+    audioOnly:
+      typeof cfg?.audioOnly === 'boolean'
+        ? cfg.audioOnly
+        : Boolean(base.audioOnly),
     lockStaticPresenter:
       typeof cfg?.lockStaticPresenter === 'boolean'
         ? cfg.lockStaticPresenter
@@ -2892,6 +2896,21 @@ export function resolveSceneDirectorFrame(params: {
   const director = resolveExplainerDirectorConfig(params.director, useGreenScreen);
   const aspect = inferAspectRatioFromDimensions(canvasW, canvasH);
   const defBox = fallbackBox || getDefaultExplainerBoxForAspect(aspect);
+
+  if (director.audioOnly) {
+    return {
+      shotMode: 'fullscreen_graphics',
+      pipCorner: aspect === '16:9' ? 'bottom_right' : 'top_center',
+      presenterZoom: 1.0,
+      box:
+        aspect === '16:9'
+          ? { xPct: 4, yPct: 5, wPct: 92, hPct: 90 }
+          : { xPct: 4, yPct: 4, wPct: 92, hPct: 92 },
+      pipRect: null,
+      hidePresenter: true,
+      isFullCanvasBackdrop: true,
+    };
+  }
 
   if (!director.enabled) {
     return {

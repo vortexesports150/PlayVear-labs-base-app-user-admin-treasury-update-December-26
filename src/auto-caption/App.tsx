@@ -8,7 +8,7 @@ import {
   SubtitleStyle,
   WordItem,
 } from './types';
-import { DEFAULT_STYLE } from './constants';
+import { DEFAULT_MOTION_EXPLAINER_DIRECTOR, DEFAULT_STYLE } from './constants';
 import { renderSubtitledVideo } from './utils/videoRenderer';
 import { correctBengaliWordsLocally } from './utils/bengaliSpellCorrector';
 import { resolveOverlayIntervals } from './utils/overlayHelper';
@@ -79,6 +79,16 @@ export interface AutoCaptionAppProps {
   onOpenAuthModal?: () => void;
   pendingRecentProject?: LoadedRecentProject | null;
   onRecentProjectRestored?: () => void;
+  pendingVoiceImport?: {
+    id: number;
+    audioUrl?: string;
+    dataUri?: string;
+    audioBase64?: string;
+    format: 'mp3' | 'wav';
+    fileName: string;
+    autoMotionExplainer?: boolean;
+  } | null;
+  onConsumedVoiceImport?: () => void;
 }
 
 export default function App({
@@ -102,6 +112,8 @@ export default function App({
   onOpenAuthModal,
   pendingRecentProject,
   onRecentProjectRestored,
+  pendingVoiceImport,
+  onConsumedVoiceImport,
 }: AutoCaptionAppProps) {
   const effectiveTierRank =
     typeof accessPassTierRank === 'number'
@@ -772,6 +784,7 @@ export default function App({
           variationSeed,
           directorConfig: style.motionExplainerDirector,
           useGreenScreen: Boolean(style.useGreenScreen),
+          isAudioSource: Boolean(style.isAudioSource),
           ...(preservedSlotHints.length > 0 ? { preservedSlotHints } : {}),
         }),
       });
@@ -1149,8 +1162,23 @@ export default function App({
         ),
       ]);
       if (ab && ab.byteLength > 0) {
+        const lowerName = (file.name || '').toLowerCase();
+        const mimeFallback =
+          lowerName.endsWith('.mp3') || lowerName.endsWith('.mpeg')
+            ? 'audio/mpeg'
+            : lowerName.endsWith('.wav')
+            ? 'audio/wav'
+            : lowerName.endsWith('.m4a')
+            ? 'audio/mp4'
+            : lowerName.endsWith('.aac')
+            ? 'audio/aac'
+            : lowerName.endsWith('.ogg') || lowerName.endsWith('.opus')
+            ? 'audio/ogg'
+            : lowerName.endsWith('.flac')
+            ? 'audio/flac'
+            : 'video/mp4';
         return new File([ab], file.name || 'video.mp4', {
-          type: file.type || 'video/mp4',
+          type: file.type || mimeFallback,
           lastModified: file.lastModified || Date.now(),
         });
       }
@@ -1444,8 +1472,11 @@ export default function App({
     });
   };
 
-  // Handle direct single-file upload (max 30 MB to fit safely under Cloudflare's 32 MB limit without chunk splitting)
-  const handleFileSelected = async (file: File) => {
+  // Handle direct single-file upload (video or audio, max 160 MB / 1 min)
+  const handleFileSelected = async (
+    file: File,
+    options?: { preferMotionExplainer?: boolean }
+  ) => {
     setErrorMessage(null);
 
     if (!userId) {
@@ -1474,7 +1505,7 @@ export default function App({
     if (file.size > MAX_FILE_SIZE_BYTES) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
       setErrorMessage(
-        `Size limit exceeded: Video file is more than 160 MB (${sizeMB} MB). Please select a video under 160 MB.`
+        `Size limit exceeded: Media file is more than 160 MB (${sizeMB} MB). Please select a file under 160 MB.`
       );
       return;
     }
@@ -1492,6 +1523,7 @@ export default function App({
       aiCaptionPlan: null,
       motionExplainerPlan: null,
       explainerSavedAssets: undefined,
+      isAudioSource: undefined,
     }));
     setVideoFileSizeBytes(file.size || 0);
     setStep('transcribing');
@@ -1546,7 +1578,7 @@ export default function App({
       if (prepData.duration && prepData.duration > 61) {
         const mins = Math.floor(prepData.duration / 60);
         const secs = Math.round(prepData.duration % 60);
-        const errMsg = `Maximum video duration is 1 minute (60 seconds). Your video is ${mins}m ${secs}s long. Please upload a video under 1 minute.`;
+        const errMsg = `Maximum duration is 1 minute (60 seconds). Your file is ${mins}m ${secs}s long. Please upload a file under 1 minute.`;
         setVideoFile(null);
         setVideoFileSizeBytes(0);
         setVideoId(null);
@@ -1621,22 +1653,42 @@ export default function App({
           : meta.width > meta.height
           ? '16:9'
           : '9:16';
+      const isAudioSrc = Boolean(prepData.isAudioSource);
+      const preferMotionExplainer = Boolean(options?.preferMotionExplainer);
       setStyle((prev) => {
-        const keepGreenScreen = Boolean(prev.useGreenScreen || prev.animationMode === 'green_screen');
+        const keepGreenScreen = Boolean(
+          prev.useGreenScreen ||
+            prev.animationMode === 'green_screen' ||
+            isAudioSrc ||
+            preferMotionExplainer
+        );
         const sourceAspect = prev.motionExplainerPlan?.aspectRatio || '9:16';
+        const nextAnimationMode = preferMotionExplainer
+          ? effectiveTierRank >= 3
+            ? 'motion_explainer'
+            : 'green_screen'
+          : prev.animationMode === 'motion_explainer'
+          ? 'motion_explainer'
+          : keepGreenScreen
+          ? 'green_screen'
+          : meta.aspectRatioType === '9:16'
+          ? prev.animationMode || 'standard'
+          : prev.animationMode === 'ring' || prev.animationMode === 'note'
+          ? 'standard'
+          : prev.animationMode || 'standard';
         return {
           ...prev,
+          isAudioSource: isAudioSrc,
           useGreenScreen: keepGreenScreen,
           fontSize: keepGreenScreen ? Math.max(80, prev.fontSize >= 80 ? prev.fontSize : 88) : rec.fontSize,
           wordsPerScreen: 3,
           position: prev.position || rec.position,
-          animationMode: keepGreenScreen
-            ? 'green_screen'
-            : meta.aspectRatioType === '9:16'
-            ? prev.animationMode || 'standard'
-            : prev.animationMode === 'ring' || prev.animationMode === 'note'
-            ? 'standard'
-            : prev.animationMode || 'standard',
+          animationMode: nextAnimationMode,
+          motionExplainerDirector: {
+            ...(prev.motionExplainerDirector || DEFAULT_MOTION_EXPLAINER_DIRECTOR),
+            audioOnly: isAudioSrc,
+            videoPipeline: keepGreenScreen ? 'green_screen' : 'normal',
+          },
           motionExplainerBox: adaptExplainerBoxToAspectRatio(
             prev.motionExplainerBox,
             sourceAspect,
@@ -1774,6 +1826,61 @@ export default function App({
       });
     }
   };
+
+  const consumedVoiceImportIdRef = React.useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingVoiceImport) return;
+    if (consumedVoiceImportIdRef.current === pendingVoiceImport.id) return;
+    consumedVoiceImportIdRef.current = pendingVoiceImport.id;
+
+    const payload = pendingVoiceImport;
+    onConsumedVoiceImport?.();
+
+    const importVoice = async () => {
+      try {
+        const mime = payload.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
+        const rawName = (payload.fileName || `voice_explainer.${payload.format}`).trim();
+        const safeName = /\.(mp3|wav)$/i.test(rawName)
+          ? rawName
+          : `${rawName}.${payload.format}`;
+        let blob: Blob | null = null;
+
+        if (payload.audioBase64) {
+          const cleanB64 = payload.audioBase64.replace(/^data:[^;]+;base64,/, '').trim();
+          const binaryStr = atob(cleanB64);
+          const bytes = new Uint8Array(binaryStr.length);
+          for (let i = 0; i < binaryStr.length; i++) {
+            bytes[i] = binaryStr.charCodeAt(i);
+          }
+          blob = new Blob([bytes], { type: mime });
+        } else if (payload.dataUri) {
+          const res = await fetch(payload.dataUri);
+          if (res.ok) blob = await res.blob();
+        } else if (payload.audioUrl) {
+          const res = await fetch(payload.audioUrl);
+          if (res.ok) blob = await res.blob();
+        }
+
+        if (!blob || blob.size === 0) {
+          setErrorMessage('Could not load generated audio. Please download and upload the audio file directly.');
+          return;
+        }
+
+        const audioFile = new File([blob], safeName, {
+          type: blob.type || mime,
+          lastModified: Date.now(),
+        });
+        await handleFileSelected(audioFile, {
+          preferMotionExplainer: Boolean(payload.autoMotionExplainer),
+        });
+      } catch (err) {
+        console.error('Failed to import Step 1 voice into Step 3:', err);
+        setErrorMessage('Could not load generated audio. Please try again or upload the audio file.');
+      }
+    };
+
+    void importVoice();
+  }, [pendingVoiceImport]);
 
   const handleReattachVideo = async (file: File) => {
     if (!file || isReattachingVideo) return;
@@ -2460,9 +2567,13 @@ export default function App({
     setGreenScreenBgClips([]);
     setStyle((prev) => ({
       ...prev,
+      isAudioSource: false,
       useGreenScreen: false,
       animationMode: prev.animationMode === 'green_screen' ? 'standard' : prev.animationMode,
       fontSize: prev.animationMode === 'green_screen' ? 42 : prev.fontSize,
+      motionExplainerDirector: prev.motionExplainerDirector
+        ? { ...prev.motionExplainerDirector, audioOnly: false }
+        : prev.motionExplainerDirector,
       aiCaptionPlan: null,
       motionExplainerPlan: null,
       explainerSavedAssets: undefined,
@@ -2519,7 +2630,7 @@ export default function App({
                   <input
                     ref={reattachVideoInputRef}
                     type="file"
-                    accept="video/*"
+                    accept="video/*,audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac"
                     className="hidden"
                     onChange={(e) => {
                       const picked = e.target.files?.[0];

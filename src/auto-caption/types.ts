@@ -134,6 +134,7 @@ export interface MotionExplainerAutoDirectorConfig {
   selectiveMixMode?: boolean;
   use3dLayouts?: boolean;
   lockStaticPresenter?: boolean;
+  audioOnly?: boolean;
 }
 
 export interface MotionExplainerBox {
@@ -491,6 +492,7 @@ export interface SubtitleStyle {
   greenScreenScale?: number;
   greenScreenOffsetX?: number;
   greenScreenOffsetY?: number;
+  isAudioSource?: boolean;
 }
 
 export type OverlayMediaType = 'image' | 'video';

@@ -571,58 +571,60 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
       </div>
 
       {/* Layer 3: Chroma-Keyed Presenter Cutout IN FRONT OF Caption with Live Scale & Move */}
-      <div className="absolute inset-0 z-20 pointer-events-none flex items-end justify-center overflow-hidden">
-        <div
-          className={`relative w-full h-full flex items-end justify-center select-none ${
-            onStyleChange
-              ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
-              : 'pointer-events-none'
-          } ${
-            isDragging
-              ? 'ring-1 ring-cyan-400/80'
-              : 'hover:ring-1 hover:ring-cyan-500/40'
-          }`}
-          style={{
-            transform: `translate3d(${tx}px, ${ty}px, 0) scale(${fgScale})`,
-            transformOrigin: 'bottom center',
-            transition: isDragging ? 'none' : 'transform 100ms ease-out',
-          }}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onDoubleClick={handleDoubleClick}
-          title="Drag presenter to move · Drag corners to resize · Double-click to reset."
-        >
-          {hasKeyedPresenter ? (
-            <canvas
-              ref={canvasRef}
-              className="w-full h-full object-contain object-bottom drop-shadow-[0_12px_24px_rgba(0,0,0,0.65)]"
-            />
-          ) : (
-            <svg
-              viewBox="0 0 220 260"
-              className="w-[62%] h-[68%] opacity-90 drop-shadow-[0_10px_24px_rgba(0,0,0,0.85)]"
-              fill="none"
-            >
-              <defs>
-                <linearGradient id="gsSilhouetteGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#334155" />
-                  <stop offset="100%" stopColor="#0f172a" />
-                </linearGradient>
-              </defs>
-              <circle cx="110" cy="64" r="34" fill="url(#gsSilhouetteGrad)" stroke="#475569" strokeWidth="2" />
-              <path
-                d="M42 260 C42 178 68 126 110 126 C152 126 178 178 178 260 Z"
-                fill="url(#gsSilhouetteGrad)"
-                stroke="#475569"
-                strokeWidth="2"
+      {!style.isAudioSource && (
+        <div className="absolute inset-0 z-20 pointer-events-none flex items-end justify-center overflow-hidden">
+          <div
+            className={`relative w-full h-full flex items-end justify-center select-none ${
+              onStyleChange
+                ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
+                : 'pointer-events-none'
+            } ${
+              isDragging
+                ? 'ring-1 ring-cyan-400/80'
+                : 'hover:ring-1 hover:ring-cyan-500/40'
+            }`}
+            style={{
+              transform: `translate3d(${tx}px, ${ty}px, 0) scale(${fgScale})`,
+              transformOrigin: 'bottom center',
+              transition: isDragging ? 'none' : 'transform 100ms ease-out',
+            }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onDoubleClick={handleDoubleClick}
+            title="Drag presenter to move · Drag corners to resize · Double-click to reset."
+          >
+            {hasKeyedPresenter ? (
+              <canvas
+                ref={canvasRef}
+                className="w-full h-full object-contain object-bottom drop-shadow-[0_12px_24px_rgba(0,0,0,0.65)]"
               />
-            </svg>
-          )}
+            ) : (
+              <svg
+                viewBox="0 0 220 260"
+                className="w-[62%] h-[68%] opacity-90 drop-shadow-[0_10px_24px_rgba(0,0,0,0.85)]"
+                fill="none"
+              >
+                <defs>
+                  <linearGradient id="gsSilhouetteGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#334155" />
+                    <stop offset="100%" stopColor="#0f172a" />
+                  </linearGradient>
+                </defs>
+                <circle cx="110" cy="64" r="34" fill="url(#gsSilhouetteGrad)" stroke="#475569" strokeWidth="2" />
+                <path
+                  d="M42 260 C42 178 68 126 110 126 C152 126 178 178 178 260 Z"
+                  fill="url(#gsSilhouetteGrad)"
+                  stroke="#475569"
+                  strokeWidth="2"
+                />
+              </svg>
+            )}
 
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Layer 3B: Foreground Overlay Static Thumbnails (~3-4 KB) */}
       <PreviewOverlayLayer
@@ -633,7 +635,8 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
       />
 
       {/* Interactive 4-Corner Presenter Resize Handles (clamped inside preview so corners always stay grabbable) */}
-      {onStyleChange &&
+      {!style.isAudioSource &&
+        onStyleChange &&
         (() => {
           const raw = rawFrameRef.current;
           const fitRatio = raw

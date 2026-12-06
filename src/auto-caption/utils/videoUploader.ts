@@ -20,6 +20,7 @@ export interface DirectUploadResult {
   width?: number;
   height?: number;
   isLandscape?: boolean;
+  isAudioSource?: boolean;
   compressed?: boolean;
   originalSizeMB?: number;
   finalSizeBytes?: number;
@@ -95,6 +96,9 @@ export async function uploadVideoDirect(
     `/api/prepare-video?filename=${encodeURIComponent(file.name || 'video.mp4')}`
   );
 
+  const isAudioExt = /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file.name || '');
+  const fallbackMime = isAudioExt ? 'audio/mpeg' : 'video/mp4';
+
   // 3. Legacy direct upload fallback (only when R2 is not configured and file <= 30.5 MB)
   let safeBlob: Blob = file;
   if (!usedR2Path && !uploadRes && file.size <= 35 * 1024 * 1024) {
@@ -105,7 +109,7 @@ export async function uploadVideoDirect(
           setTimeout(() => reject(new Error('File read timeout')), 12000)
         ),
       ]);
-      safeBlob = new Blob([ab], { type: file.type || 'video/mp4' });
+      safeBlob = new Blob([ab], { type: file.type || fallbackMime });
     } catch {
       safeBlob = file;
     }
@@ -251,8 +255,8 @@ export async function uploadVideoDirect(
       xhr.send(body);
     });
 
-  const safeExtMatch = (file.name || '').match(/\.(mp4|mov|webm|mkv|m4v|3gp|avi)$/i);
-  const safeMultipartName = `upload_video${safeExtMatch ? safeExtMatch[0].toLowerCase() : '.mp4'}`;
+  const safeExtMatch = (file.name || '').match(/\.(mp4|mov|webm|mkv|m4v|3gp|avi|mp3|wav|m4a|aac|ogg|opus|flac)$/i);
+  const safeMultipartName = `upload_media${safeExtMatch ? safeExtMatch[0].toLowerCase() : '.mp4'}`;
 
   const makeFormData = () => {
     const fd = new FormData();

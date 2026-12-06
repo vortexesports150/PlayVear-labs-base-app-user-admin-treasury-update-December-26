@@ -82,6 +82,15 @@ export default function App() {
   const audioBase64Ref = useRef<string | null>(null);
   const audioDataUriRef = useRef<string | null>(null);
   const [step2AudioData, setStep2AudioData] = useState<{ audio: string; name: string; script?: string } | null>(null);
+  const [pendingStep3Voice, setPendingStep3Voice] = useState<{
+    id: number;
+    audioUrl?: string;
+    dataUri?: string;
+    audioBase64?: string;
+    format: 'mp3' | 'wav';
+    fileName: string;
+    autoMotionExplainer?: boolean;
+  } | null>(null);
 
 
   // Multi-Engine Selection:
@@ -1590,8 +1599,8 @@ export default function App() {
               onDownloadRaw={handleDownload}
             />
 
-            {/* Quick Action Bridge to Step 2 */}
-            <div className="mt-2.5 flex justify-center">
+            {/* Compact Action Bridges to Step 2 & Step 3 */}
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -1604,7 +1613,6 @@ export default function App() {
                     name: audioName,
                     script: script.trim(),
                   });
-                  // Also dispatch event for maximum reliability
                   window.dispatchEvent(
                     new CustomEvent('playvear-set-step2-audio', {
                       detail: {
@@ -1617,10 +1625,29 @@ export default function App() {
                   );
                   setActiveMainTab('step2_video');
                 }}
-                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-fuchsia-950/80 via-[#180e28] to-purple-950/80 hover:from-fuchsia-900/90 hover:to-purple-900/90 border border-fuchsia-500/50 text-fuchsia-200 text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98"
+                className="py-1.5 px-2.5 rounded-lg bg-gradient-to-r from-fuchsia-950/75 to-purple-950/75 hover:from-fuchsia-900/85 hover:to-purple-900/85 border border-fuchsia-500/45 text-fuchsia-200 text-[11px] font-semibold leading-tight transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm active:scale-98"
               >
-                <span>🎥 Create Avatar Video (Step 2)</span>
-                <span>➔</span>
+                <span>Create Presenter Video</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const fileName = generatePlayVearFileName(script, audioFormat);
+                  setPendingStep3Voice({
+                    id: Date.now(),
+                    audioUrl: audioUrl || undefined,
+                    dataUri: audioDataUriRef.current || undefined,
+                    audioBase64: audioBase64Ref.current || undefined,
+                    format: audioFormat,
+                    fileName,
+                    autoMotionExplainer: true,
+                  });
+                  setActiveMainTab('step3_autocaption');
+                }}
+                className="py-1.5 px-2.5 rounded-lg bg-gradient-to-r from-cyan-950/80 to-teal-950/80 hover:from-cyan-900/85 hover:to-teal-900/85 border border-cyan-500/45 text-cyan-200 text-[11px] font-semibold leading-tight transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm active:scale-98"
+              >
+                <span>Create Motion Explainer without Face</span>
               </button>
             </div>
           </div>
@@ -1672,6 +1699,8 @@ export default function App() {
             }}
             pendingRecentProject={pendingRecentProject}
             onRecentProjectRestored={() => setPendingRecentProject(null)}
+            pendingVoiceImport={pendingStep3Voice}
+            onConsumedVoiceImport={() => setPendingStep3Voice(null)}
           />
         </div>
       )}

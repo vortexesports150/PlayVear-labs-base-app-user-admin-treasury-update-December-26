@@ -632,18 +632,24 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     [isSampleMode, activeScene]
   );
 
+  const isAudioSource = Boolean(style.isAudioSource) || Boolean(director.audioOnly);
+  const directorWithAudio = useMemo(
+    () => (isAudioSource ? { ...director, audioOnly: true } : director),
+    [director, isAudioSource]
+  );
+
   const directorFrame = useMemo(
     () =>
       resolveSceneDirectorFrame({
         scene: stageSceneForDirector,
         fallbackBox: safeBox,
-        director,
+        director: directorWithAudio,
         useGreenScreen,
         behindPresenter,
         canvasW: canonical.w,
         canvasH: canonical.h,
       }),
-    [stageSceneForDirector, safeBox, director, useGreenScreen, behindPresenter, canonical.w, canonical.h]
+    [stageSceneForDirector, safeBox, directorWithAudio, useGreenScreen, behindPresenter, canonical.w, canonical.h]
   );
 
   const palette = useMemo(
@@ -763,8 +769,10 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     setPresenterDragKind('none');
   };
 
+  const showStudioBg = useGreenScreen;
+
   const bgStyle: React.CSSProperties = useMemo(() => {
-    if (!useGreenScreen) return {};
+    if (!showStudioBg) return {};
     if (style.greenScreenBgType === 'image' && style.greenScreenBgImage) {
       return {
         backgroundImage: `url(${style.greenScreenBgImage})`,
@@ -781,7 +789,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
       }, ${style.greenScreenBgColor || '#0f172a'})`,
     };
   }, [
-    useGreenScreen,
+    showStudioBg,
     style.greenScreenBgType,
     style.greenScreenBgImage,
     style.greenScreenBgColor,
@@ -792,7 +800,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   const fgOffX = (style.greenScreenOffsetX ?? 0) * stageScaleX;
   const fgOffY = (style.greenScreenOffsetY ?? 0) * stageScaleY;
   const gsBgBlurPct =
-    useGreenScreen &&
+    showStudioBg &&
     style.greenScreenBgType === 'image' &&
     style.greenScreenBgImage
       ? Math.max(0, Math.min(100, Number(style.greenScreenBgBlur ?? 0)))
@@ -813,7 +821,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     : `linear-gradient(135deg, ${hexToRgbaCss(palette.subCardBg, 0.44, 'rgba(255,255,255,0.08)')} 0%, ${hexToRgbaCss(palette.cardBg, 0.42, 'rgba(15,23,42,0.34)')} 100%)`;
 
   const renderNormalVideoLayer = () => {
-    if (useGreenScreen) return null;
+    if (useGreenScreen || isAudioSource) return null;
     const isPip = directorFrame.shotMode === 'presenter_pip' && directorFrame.pipRect;
     const isHidden = directorFrame.hidePresenter;
     const pr = directorFrame.pipRect;
@@ -890,7 +898,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
 
   // Presenter layer matches GreenScreenPreview & FFmpeg using cached lightweight thumbnail
   const renderPresenterLayer = () => {
-    if (!useGreenScreen) return null;
+    if (!useGreenScreen || isAudioSource) return null;
     if (directorFrame.hidePresenter) {
       return null;
     }

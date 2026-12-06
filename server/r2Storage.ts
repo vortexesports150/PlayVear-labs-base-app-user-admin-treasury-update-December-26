@@ -76,7 +76,7 @@ export function sanitizeR2Filename(rawName?: string): string {
   const base = path.basename(String(rawName || 'video.mp4')).trim();
   const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
   if (!cleaned) return 'video.mp4';
-  if (!/\.(mp4|mov|webm|mkv|m4v|3gp|avi)$/i.test(cleaned)) {
+  if (!/\.(mp4|mov|webm|mkv|m4v|3gp|avi|mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(cleaned)) {
     return `${cleaned.slice(0, 60)}.mp4`;
   }
   return cleaned.slice(-80);
@@ -84,8 +84,15 @@ export function sanitizeR2Filename(rawName?: string): string {
 
 export function normalizeVideoContentType(rawType?: string, fileName?: string): string {
   const t = String(rawType || '').split(';')[0].trim().toLowerCase();
-  if (t.startsWith('video/')) return t;
+  if (t.startsWith('video/') || t.startsWith('audio/')) return t;
   const lowerName = String(fileName || '').toLowerCase();
+  if (lowerName.endsWith('.mp3')) return 'audio/mpeg';
+  if (lowerName.endsWith('.wav')) return 'audio/wav';
+  if (lowerName.endsWith('.m4a')) return 'audio/mp4';
+  if (lowerName.endsWith('.aac')) return 'audio/aac';
+  if (lowerName.endsWith('.ogg')) return 'audio/ogg';
+  if (lowerName.endsWith('.opus')) return 'audio/opus';
+  if (lowerName.endsWith('.flac')) return 'audio/flac';
   if (lowerName.endsWith('.mov')) return 'video/quicktime';
   if (lowerName.endsWith('.webm')) return 'video/webm';
   if (lowerName.endsWith('.mkv')) return 'video/x-matroska';

@@ -34,7 +34,11 @@ export const UploadStep: React.FC<UploadStepProps> = ({
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
-      if (file.type.startsWith('video/') || file.type.startsWith('audio/')) {
+      if (
+        file.type.startsWith('video/') ||
+        file.type.startsWith('audio/') ||
+        /\.(mp4|mov|webm|mkv|m4v|3gp|avi|mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file.name || '')
+      ) {
         onFileSelected(file);
       }
     }
@@ -64,7 +68,7 @@ export const UploadStep: React.FC<UploadStepProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept="video/mp4,video/quicktime,video/webm,video/*"
+          accept="video/mp4,video/quicktime,video/webm,video/*,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/m4a,audio/aac,audio/ogg,audio/webm,audio/*,.mp3,.wav,.m4a,.aac,.ogg"
           className="hidden"
           onChange={handleFileChange}
         />
@@ -74,10 +78,10 @@ export const UploadStep: React.FC<UploadStepProps> = ({
         </div>
 
         <h3 className="text-base font-semibold text-white mb-1">
-          Drop your video file here
+          Drop your video or audio file here
         </h3>
         <p className="text-xs text-slate-400 mb-5">
-          Supports MP4, MOV, WebM • Max 160 MB • Max 1 Minute
+          Supports MP4, MOV, WebM, MP3, WAV, M4A • Max 160 MB • Max 1 Minute
         </p>
 
         <button
@@ -85,7 +89,7 @@ export const UploadStep: React.FC<UploadStepProps> = ({
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#00f5d4] text-slate-950 hover:bg-[#00e5ff] shadow-sm transition-all pointer-events-none"
         >
           <FileVideo className="w-3.5 h-3.5" />
-          <span>Select Video</span>
+          <span>Select Video or Audio</span>
         </button>
       </div>
     </div>

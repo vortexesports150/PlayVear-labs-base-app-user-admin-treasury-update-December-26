@@ -1850,6 +1850,7 @@ export function registerAutoCaptionRoutes(
 
     let width = 1080, height = 1920, duration = 15;
     let hasAudioStream = true;
+    let isAudioOnly = false;
     let rawRot = 0;
     let codecName = 'h264';
     let fps = 30;
@@ -1864,8 +1865,10 @@ export function registerAutoCaptionRoutes(
       ]);
       const parsed = JSON.parse(probeJson || '{}');
       const streams: any[] = parsed.streams || [];
-      const vStream = streams.find((s) => s.codec_type === 'video');
-      hasAudioStream = streams.some((s) => s.codec_type === 'audio');
+      const vStream = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+      const aStream = streams.find((s) => s.codec_type === 'audio');
+      hasAudioStream = Boolean(aStream);
+      isAudioOnly = !vStream && hasAudioStream;
 
       if (vStream?.width && vStream?.height) {
         width = Number(vStream.width);
@@ -1889,7 +1892,7 @@ export function registerAutoCaptionRoutes(
         fps = Number(fpsStr);
       }
 
-      const dur = parseFloat(vStream?.duration || parsed.format?.duration || '0');
+      const dur = parseFloat(vStream?.duration || aStream?.duration || parsed.format?.duration || '0');
       if (!isNaN(dur) && dur > 0) duration = dur;
 
       const fmtTags = parsed.format?.tags || {};
@@ -1904,11 +1907,21 @@ export function registerAutoCaptionRoutes(
       if (hasCameraTags || hasTimecodeTrack || majorBrand === 'qt') {
         isRawCameraMeta = true;
       }
-      if (fmtName && !fmtName.includes('mp4') && !fmtName.includes('isom')) {
+      if (!isAudioOnly && fmtName && !fmtName.includes('mp4') && !fmtName.includes('isom')) {
         isNonMp4Container = true;
       }
+      if (!vStream && !hasAudioStream) {
+        try { if (fs.existsSync(combinedPath)) fs.unlinkSync(combinedPath); } catch {}
+        res.statusCode = 400;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({
+          success: false,
+          error: 'Unsupported or empty media file. Please upload a valid video or audio file.',
+        }));
+        return;
+      }
     } catch (e) {
-      console.warn('Probe error on uploaded video:', e);
+      console.warn('Probe error on uploaded media:', e);
     }
 
     if (duration > 61) {
@@ -1916,9 +1929,69 @@ export function registerAutoCaptionRoutes(
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({
         success: false,
-        error: `Maximum video duration is 1 minute (60 seconds). Your video is about ${Math.floor(duration / 60)}m ${Math.round(duration % 60)}s long.`,
+        error: `Maximum duration is 1 minute (60 seconds). Your file is about ${Math.floor(duration / 60)}m ${Math.round(duration % 60)}s long.`,
       }));
       try { fs.unlinkSync(combinedPath); } catch {}
+      return;
+    }
+
+    const extractAudioFromVideo = async (srcVideoPath: string, fallbackPath?: string) => {
+      if (!hasAudioStream) return;
+      const sources = fallbackPath && fallbackPath !== srcVideoPath ? [srcVideoPath, fallbackPath] : [srcVideoPath];
+      for (const src of sources) {
+        if (!fs.existsSync(src)) continue;
+        try {
+          await execFileAsync('ffmpeg', [
+            '-y', '-nostats', '-loglevel', 'error', '-err_detect', 'ignore_err', '-i', src,
+            '-vn', '-map', '0:a:0', '-af', 'highpass=f=75',
+            '-ac', '1', '-ar', '16000', '-acodec', 'pcm_s16le', wavPath
+          ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+          if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 44) return;
+        } catch {}
+        try {
+          await execFileAsync('ffmpeg', [
+            '-y', '-nostats', '-loglevel', 'error', '-i', src,
+            '-vn', '-ac', '1', '-ar', '16000', '-acodec', 'pcm_s16le', wavPath
+          ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+          if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 44) return;
+        } catch {}
+      }
+    };
+
+    if (isAudioOnly) {
+      await execFileAsync('ffmpeg', [
+        '-y', '-nostats', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'color=c=#0f172a:s=1080x1920:r=30',
+        '-i', combinedPath,
+        '-map', '0:v:0', '-map', '1:a:0',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage',
+        '-pix_fmt', 'yuv420p', '-g', '60',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+        '-shortest', '-movflags', '+faststart',
+        outputPath,
+      ], { timeout: 90000, maxBuffer: 16 * 1024 * 1024 });
+
+      await extractAudioFromVideo(combinedPath, outputPath);
+      try { if (fs.existsSync(combinedPath)) fs.unlinkSync(combinedPath); } catch {}
+      scheduleFileCleanup(outputPath, 90 * 60 * 1000);
+
+      const finalSizeBytes = fs.statSync(outputPath).size;
+      const finalSizeMB = Math.round((finalSizeBytes / (1024 * 1024)) * 10) / 10;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        success: true,
+        videoId: uploadId,
+        duration: Math.round(duration * 10) / 10,
+        width: 1080,
+        height: 1920,
+        isLandscape: false,
+        isAudioSource: true,
+        compressed: true,
+        originalSizeMB,
+        finalSizeBytes,
+        finalSizeMB,
+        previewUrl: `/api/video?id=video_${uploadId}`,
+      }));
       return;
     }
 
@@ -1949,29 +2022,6 @@ export function registerAutoCaptionRoutes(
     targetW = Math.max(2, Math.floor(targetW / 2) * 2);
     targetH = Math.max(2, Math.floor(targetH / 2) * 2);
     const isLandscape = targetW > targetH;
-
-    const extractAudioFromVideo = async (srcVideoPath: string, fallbackPath?: string) => {
-      if (!hasAudioStream) return;
-      const sources = fallbackPath && fallbackPath !== srcVideoPath ? [srcVideoPath, fallbackPath] : [srcVideoPath];
-      for (const src of sources) {
-        if (!fs.existsSync(src)) continue;
-        try {
-          await execFileAsync('ffmpeg', [
-            '-y', '-nostats', '-loglevel', 'error', '-err_detect', 'ignore_err', '-i', src,
-            '-vn', '-map', '0:a:0', '-af', 'highpass=f=75',
-            '-ac', '1', '-ar', '16000', '-acodec', 'pcm_s16le', wavPath
-          ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
-          if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 44) return;
-        } catch {}
-        try {
-          await execFileAsync('ffmpeg', [
-            '-y', '-nostats', '-loglevel', 'error', '-i', src,
-            '-vn', '-ac', '1', '-ar', '16000', '-acodec', 'pcm_s16le', wavPath
-          ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
-          if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 44) return;
-        } catch {}
-      }
-    };
 
     if (!needsCompression) {
       let copySuccess = false;
@@ -2190,6 +2240,7 @@ export function registerAutoCaptionRoutes(
 
         let width = 1080, height = 1920, duration = 15;
         let hasAudioStream = true;
+        let isAudioOnly = false;
         let codecName = 'h264';
         let isNonMp4Container = /\.(mov|webm|mkv|avi|3gp|m4v)$/.test(origFilename);
 
@@ -2199,8 +2250,10 @@ export function registerAutoCaptionRoutes(
           ]);
           const parsed = JSON.parse(probeJson || '{}');
           const streams: any[] = parsed.streams || [];
-          const vStream = streams.find((s) => s.codec_type === 'video');
-          hasAudioStream = streams.some((s) => s.codec_type === 'audio');
+          const vStream = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+          const aStream = streams.find((s) => s.codec_type === 'audio');
+          hasAudioStream = Boolean(aStream);
+          isAudioOnly = !vStream && hasAudioStream;
 
           if (vStream?.width && vStream?.height) {
             width = Number(vStream.width);
@@ -2215,36 +2268,50 @@ export function registerAutoCaptionRoutes(
             }
           }
           codecName = String(vStream?.codec_name || '').toLowerCase();
-          const dur = parseFloat(vStream?.duration || parsed.format?.duration || '0');
+          const dur = parseFloat(vStream?.duration || aStream?.duration || parsed.format?.duration || '0');
           if (!isNaN(dur) && dur > 0) duration = dur;
           const fmtName = String(parsed.format?.format_name || '').toLowerCase();
-          if (fmtName && !fmtName.includes('mp4') && !fmtName.includes('isom')) {
+          if (!isAudioOnly && fmtName && !fmtName.includes('mp4') && !fmtName.includes('isom')) {
             isNonMp4Container = true;
           }
+          if (!vStream && !hasAudioStream) {
+            setUploadJob(uploadId, {
+              status: 'error',
+              progress: 0,
+              stageMessage: 'Unsupported media file.',
+              error: 'Unsupported or empty media file. Please upload a valid video or audio file.',
+              updatedAt: Date.now(),
+            });
+            return;
+          }
         } catch (e) {
-          console.warn('Probe error on R2 video:', e);
+          console.warn('Probe error on R2 media:', e);
         }
 
         if (duration > 61) {
           setUploadJob(uploadId, {
             status: 'error',
             progress: 0,
-            stageMessage: 'Video duration limit exceeded.',
-            error: `Maximum video duration is 1 minute (60 seconds). Your video is about ${Math.floor(duration / 60)}m ${Math.round(duration % 60)}s long.`,
+            stageMessage: 'Duration limit exceeded.',
+            error: `Maximum duration is 1 minute (60 seconds). Your file is about ${Math.floor(duration / 60)}m ${Math.round(duration % 60)}s long.`,
             updatedAt: Date.now(),
           });
           return;
         }
 
         const compressionReasons: string[] = [];
-        if (Math.max(width, height) > 1920 || Math.min(width, height) > 1080) {
-          compressionReasons.push(`high-res (${width}x${height})`);
-        }
-        if (codecName && codecName !== 'h264') {
-          compressionReasons.push(`codec-${codecName}`);
-        }
-        if (isNonMp4Container && !/\.(mov)$/.test(origFilename)) {
-          compressionReasons.push('non-mp4-container');
+        if (isAudioOnly) {
+          compressionReasons.push('audio-to-canvas');
+        } else {
+          if (Math.max(width, height) > 1920 || Math.min(width, height) > 1080) {
+            compressionReasons.push(`high-res (${width}x${height})`);
+          }
+          if (codecName && codecName !== 'h264') {
+            compressionReasons.push(`codec-${codecName}`);
+          }
+          if (isNonMp4Container && !/\.(mov)$/.test(origFilename)) {
+            compressionReasons.push('non-mp4-container');
+          }
         }
 
         let targetW = width || 1080;
@@ -2262,7 +2329,25 @@ export function registerAutoCaptionRoutes(
         const needsCompression = compressionReasons.length > 0;
         let compressionError = '';
 
-        if (!needsCompression) {
+        if (isAudioOnly) {
+          setUploadJob(uploadId, {
+            status: 'converting',
+            progress: 48,
+            stageMessage: 'Preparing audio studio canvas...',
+            updatedAt: Date.now(),
+          });
+          await execFileAsync('ffmpeg', [
+            '-y', '-nostats', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=#0f172a:s=1080x1920:r=30',
+            '-i', inputPath,
+            '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage',
+            '-pix_fmt', 'yuv420p', '-g', '60',
+            '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+            '-shortest', '-movflags', '+faststart',
+            outputPath,
+          ], { timeout: 90000, maxBuffer: 16 * 1024 * 1024 });
+        } else if (!needsCompression) {
           let copySuccess = false;
           try {
             await execFileAsync('ffmpeg', [
@@ -2326,15 +2411,15 @@ export function registerAutoCaptionRoutes(
         }
 
         let finalDuration = duration;
-        let finalW = targetW;
-        let finalH = targetH;
+        let finalW = isAudioOnly ? 1080 : targetW;
+        let finalH = isAudioOnly ? 1920 : targetH;
         try {
           const { stdout: finalProbe } = await execFileAsync('ffprobe', [
             '-v', 'error', '-show_streams', '-show_format', '-of', 'json', outputPath,
           ]);
           const fp = JSON.parse(finalProbe || '{}');
           const fv = (fp.streams || []).find((s: any) => s.codec_type === 'video');
-          if (fv?.width && fv?.height) {
+          if (!isAudioOnly && fv?.width && fv?.height) {
             finalW = Number(fv.width);
             finalH = Number(fv.height);
           }
@@ -2354,7 +2439,7 @@ export function registerAutoCaptionRoutes(
         });
 
         if (hasAudioStream) {
-          for (const src of [outputPath, inputPath]) {
+          for (const src of (isAudioOnly ? [inputPath, outputPath] : [outputPath, inputPath])) {
             if (!fs.existsSync(src)) continue;
             try {
               await execFileAsync('ffmpeg', [
@@ -2374,7 +2459,7 @@ export function registerAutoCaptionRoutes(
           }
         }
 
-        console.log(`[R2 Prepare] Ready: ${originalSizeMB} MB -> ${finalSizeMB} MB (${finalW}x${finalH}, ${finalDuration.toFixed(1)}s)`);
+        console.log(`[R2 Prepare] Ready: ${originalSizeMB} MB -> ${finalSizeMB} MB (${finalW}x${finalH}, ${finalDuration.toFixed(1)}s, audioOnly=${isAudioOnly})`);
         setUploadJob(uploadId, {
           status: 'done',
           progress: 100,
@@ -2387,6 +2472,7 @@ export function registerAutoCaptionRoutes(
             width: finalW,
             height: finalH,
             isLandscape: finalW > finalH,
+            isAudioSource: isAudioOnly,
             compressed: needsCompression,
             originalSizeMB,
             finalSizeBytes,
@@ -3026,7 +3112,12 @@ export function registerAutoCaptionRoutes(
             : undefined,
         directorConfig:
           typeof body.directorConfig === 'object' && body.directorConfig !== null
-            ? body.directorConfig
+            ? {
+                ...body.directorConfig,
+                ...(body.isAudioSource ? { audioOnly: true } : {}),
+              }
+            : body.isAudioSource
+            ? { audioOnly: true }
             : undefined,
         useGreenScreen: Boolean(body.useGreenScreen),
         preservedSlotHints: Array.isArray(body.preservedSlotHints)
@@ -4008,15 +4099,21 @@ export function registerAutoCaptionRoutes(
         const isEcommerceMode = style?.animationMode === 'ecommerce';
         const isPodcastMode = style?.animationMode === 'podcast';
         const noCaptions = Boolean(style?.noCaptions);
+        const isAudioOnlyRender =
+          Boolean(style?.isAudioSource) || Boolean(style?.motionExplainerDirector?.audioOnly);
         const isGreenScreenMode =
           (style?.animationMode === 'green_screen' || Boolean(style?.useGreenScreen)) &&
           !noCaptions;
-        const explainerDirector = resolveExplainerDirectorConfig(
-          style?.motionExplainerDirector,
-          isGreenScreenMode
-        );
+        const explainerDirector = {
+          ...resolveExplainerDirectorConfig(
+            style?.motionExplainerDirector,
+            isGreenScreenMode
+          ),
+          audioOnly: isAudioOnlyRender,
+        };
         const useSfx = Boolean(style?.useSoundEffects);
         const useDynamicZoom =
+          !isAudioOnlyRender &&
           Boolean(style?.autoDynamicZoom) &&
           !(isMotionExplainerMode && (isGreenScreenMode || (explainerDirector.enabled && explainerDirector.autoCameraShots)));
         const useEmojiPop = Boolean(style?.autoEmojiPop) && !noCaptions;
@@ -4224,7 +4321,7 @@ export function registerAutoCaptionRoutes(
               effectivePresAnim = 'pop_up';
             }
 
-            if (!isStaticLocked && effectivePresAnim !== 'none' && !frame.hidePresenter && frame.shotMode !== 'presenter_pip') {
+            if (!isAudioOnlyRender && !isStaticLocked && effectivePresAnim !== 'none' && !frame.hidePresenter && frame.shotMode !== 'presenter_pip') {
               explainerDirectorMeta.presenterAnimSegments.push({
                 start: sSec,
                 end: eSec,
@@ -4233,7 +4330,7 @@ export function registerAutoCaptionRoutes(
               });
             }
 
-            if (explainerDirector.enabled && !isStaticLocked) {
+            if (!isAudioOnlyRender && explainerDirector.enabled && !isStaticLocked) {
               if (
                 !isGreenScreenMode &&
                 (frame.shotMode === 'presenter_closeup' || frame.shotMode === 'presenter_half') &&
@@ -4270,7 +4367,7 @@ export function registerAutoCaptionRoutes(
             }
           }
 
-          if (explainerDirector.enabled && !explainerDirector.lockStaticPresenter && explainerDirectorMeta.pipIntervals.length > 0 && !isGreenScreenMode) {
+          if (!isAudioOnlyRender && explainerDirector.enabled && !explainerDirector.lockStaticPresenter && explainerDirectorMeta.pipIntervals.length > 0 && !isGreenScreenMode) {
             pipMaskPath = path.join(os.tmpdir(), `exp_pip_mask_${renderId}.pgm`);
             writeRoundedRectMaskPgm(
               pipMaskPath,
@@ -4733,10 +4830,9 @@ export function registerAutoCaptionRoutes(
             bgAssetPath = ppmPath;
           }
 
-          const { hex: keyHex, despillType } = await sampleCornerKeyHex(
-            inputPath,
-            style?.greenScreenKeyColor || 'auto'
-          );
+          const { hex: keyHex, despillType } = isAudioOnlyRender
+            ? { hex: '00FF00', despillType: 'green' as const }
+            : await sampleCornerKeyHex(inputPath, style?.greenScreenKeyColor || 'auto');
           const simVal = Math.max(0.02, Math.min(0.45, Number(style?.greenScreenSimilarity ?? 0.08))).toFixed(2);
           const blendVal = Math.max(0.02, Math.min(0.22, Number(style?.greenScreenBlend ?? 0.08))).toFixed(2);
 
@@ -5012,7 +5108,20 @@ export function registerAutoCaptionRoutes(
             );
           };
 
-          if (isMotionExplainerMode && Boolean(style?.motionExplainerBehindPresenter)) {
+          if (isAudioOnlyRender) {
+            // Audio-only source: render clean Studio Background + Background Clips + Motion Graphics / Captions directly with zero presenter chroma-keying
+            if (isMotionExplainerMode) {
+              filterParts.push(`[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[bg_ass]`);
+              const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
+                'bg_ass',
+                explainerIconStartInputIdx
+              );
+              filterParts.push(...expParts);
+              filterParts.push(`[${expLastLabel}]format=yuv420p[gs_base]`);
+            } else {
+              filterParts.push(`[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[gs_base]`);
+            }
+          } else if (isMotionExplainerMode && Boolean(style?.motionExplainerBehindPresenter)) {
             filterParts.push(`[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[bg_ass]`);
             const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
               'bg_ass',
