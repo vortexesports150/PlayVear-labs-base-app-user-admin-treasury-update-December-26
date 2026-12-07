@@ -1,8 +1,8 @@
-// Pre-requests Camera & Microphone permissions on app launch only when not already granted,
-// checking both Permissions API and mediaDevices.enumerateDevices() labels to avoid redundant prompts.
+// Requests Camera & Microphone permissions on app launch when not already granted,
+// retries on subsequent app launches if not yet granted, and stops prompting once granted.
 
-const LOCAL_PROBED_KEY = 'playvear_media_perms_probed_v1';
-const SESSION_PROMPTED_KEY = 'playvear_media_perms_session_v1';
+const LOCAL_CAM_GRANTED_KEY = 'playvear_cam_granted_v2';
+const LOCAL_MIC_GRANTED_KEY = 'playvear_mic_granted_v2';
 
 let startupInitStarted = false;
 let gestureFallbackBound = false;
@@ -20,17 +20,32 @@ async function queryPermissionState(name: 'camera' | 'microphone'): Promise<Perm
   }
 }
 
-async function getDeviceLabelGrants(): Promise<{ camGranted: boolean; micGranted: boolean }> {
+async function inspectMediaDevices(): Promise<{
+  camGranted: boolean;
+  micGranted: boolean;
+  hasVideoHardware: boolean;
+  hasAudioHardware: boolean;
+}> {
   try {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
-      return { camGranted: false, micGranted: false };
+      return { camGranted: false, micGranted: false, hasVideoHardware: true, hasAudioHardware: true };
     }
     const devices = await navigator.mediaDevices.enumerateDevices();
-    const camGranted = devices.some((d) => d.kind === 'videoinput' && Boolean(d.label && d.label.trim()));
-    const micGranted = devices.some((d) => d.kind === 'audioinput' && Boolean(d.label && d.label.trim()));
-    return { camGranted, micGranted };
+    if (!devices || devices.length === 0) {
+      return { camGranted: false, micGranted: false, hasVideoHardware: true, hasAudioHardware: true };
+    }
+    const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+    const audioInputs = devices.filter((d) => d.kind === 'audioinput');
+    const camGranted = videoInputs.some((d) => Boolean(d.label && d.label.trim()));
+    const micGranted = audioInputs.some((d) => Boolean(d.label && d.label.trim()));
+    return {
+      camGranted,
+      micGranted,
+      hasVideoHardware: videoInputs.length > 0,
+      hasAudioHardware: audioInputs.length > 0,
+    };
   } catch {
-    return { camGranted: false, micGranted: false };
+    return { camGranted: false, micGranted: false, hasVideoHardware: true, hasAudioHardware: true };
   }
 }
 
@@ -42,10 +57,35 @@ function readStorageFlag(storage: Storage | undefined, key: string): boolean {
   }
 }
 
-function writeStorageFlag(storage: Storage | undefined, key: string): void {
+function writeStorageFlag(storage: Storage | undefined, key: string, value: boolean): void {
   try {
-    storage?.setItem(key, '1');
+    if (!storage) return;
+    if (value) {
+      storage.setItem(key, '1');
+    } else {
+      storage.removeItem(key);
+    }
   } catch {}
+}
+
+export function markMediaPermissionsGranted(grants: { cam?: boolean; mic?: boolean }): void {
+  if (typeof window === 'undefined') return;
+  if (grants.cam) {
+    writeStorageFlag(window.localStorage, LOCAL_CAM_GRANTED_KEY, true);
+  }
+  if (grants.mic) {
+    writeStorageFlag(window.localStorage, LOCAL_MIC_GRANTED_KEY, true);
+  }
+}
+
+export function clearMediaPermissionGrant(target: 'cam' | 'mic' | 'both'): void {
+  if (typeof window === 'undefined') return;
+  if (target === 'cam' || target === 'both') {
+    writeStorageFlag(window.localStorage, LOCAL_CAM_GRANTED_KEY, false);
+  }
+  if (target === 'mic' || target === 'both') {
+    writeStorageFlag(window.localStorage, LOCAL_MIC_GRANTED_KEY, false);
+  }
 }
 
 function stopMediaStream(stream: MediaStream | null | undefined): void {
@@ -61,19 +101,24 @@ function stopMediaStream(stream: MediaStream | null | undefined): void {
 
 interface ProbeResult {
   ok: boolean;
+  gotVideo: boolean;
+  gotAudio: boolean;
   errorName?: string;
 }
 
 async function probeMedia(constraints: MediaStreamConstraints): Promise<ProbeResult> {
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-    return { ok: false, errorName: 'Unsupported' };
+    return { ok: false, gotVideo: false, gotAudio: false, errorName: 'Unsupported' };
   }
   let stream: MediaStream | null = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia(constraints);
-    return { ok: true };
+    const gotVideo = stream.getVideoTracks().length > 0;
+    const gotAudio = stream.getAudioTracks().length > 0;
+    markMediaPermissionsGranted({ cam: gotVideo, mic: gotAudio });
+    return { ok: true, gotVideo, gotAudio };
   } catch (err: any) {
-    return { ok: false, errorName: err?.name || 'Error' };
+    return { ok: false, gotVideo: false, gotAudio: false, errorName: err?.name || 'Error' };
   } finally {
     stopMediaStream(stream);
   }
@@ -89,50 +134,64 @@ async function requestCameraAndMicNow(fromUserGesture = false): Promise<boolean>
       return false;
     }
 
-    const [[camState, micState], labelGrants] = await Promise.all([
+    const [[camState, micState], deviceInfo] = await Promise.all([
       Promise.all([queryPermissionState('camera'), queryPermissionState('microphone')]),
-      getDeviceLabelGrants(),
+      inspectMediaDevices(),
     ]);
 
-    const camAlreadyGranted = camState === 'granted' || labelGrants.camGranted;
-    const micAlreadyGranted = micState === 'granted' || labelGrants.micGranted;
+    // Sync persisted grant flags with actual Permissions API when supported
+    if (camState === 'granted' || deviceInfo.camGranted) {
+      writeStorageFlag(window.localStorage, LOCAL_CAM_GRANTED_KEY, true);
+    } else if (camState === 'prompt' || camState === 'denied') {
+      writeStorageFlag(window.localStorage, LOCAL_CAM_GRANTED_KEY, false);
+    }
 
-    if (camAlreadyGranted && micAlreadyGranted) {
-      writeStorageFlag(window.localStorage, LOCAL_PROBED_KEY);
+    if (micState === 'granted' || deviceInfo.micGranted) {
+      writeStorageFlag(window.localStorage, LOCAL_MIC_GRANTED_KEY, true);
+    } else if (micState === 'prompt' || micState === 'denied') {
+      writeStorageFlag(window.localStorage, LOCAL_MIC_GRANTED_KEY, false);
+    }
+
+    const camAlreadyGranted =
+      camState === 'granted' ||
+      deviceInfo.camGranted ||
+      (camState === 'unsupported' && readStorageFlag(window.localStorage, LOCAL_CAM_GRANTED_KEY));
+
+    const micAlreadyGranted =
+      micState === 'granted' ||
+      deviceInfo.micGranted ||
+      (micState === 'unsupported' && readStorageFlag(window.localStorage, LOCAL_MIC_GRANTED_KEY));
+
+    const camDone = camAlreadyGranted || !deviceInfo.hasVideoHardware || camState === 'denied';
+    const micDone = micAlreadyGranted || !deviceInfo.hasAudioHardware || micState === 'denied';
+
+    // Already granted (or explicitly blocked in browser settings) -> do not prompt on launch
+    if (camDone && micDone) {
       return false;
     }
 
-    // If the browser does not support Permissions API for camera/mic and we already probed once,
-    // do not keep triggering getUserMedia on every reload.
-    const bothUnsupportedAndUnlabeled =
-      camState === 'unsupported' &&
-      micState === 'unsupported' &&
-      !camAlreadyGranted &&
-      !micAlreadyGranted;
-
-    if (bothUnsupportedAndUnlabeled && readStorageFlag(window.localStorage, LOCAL_PROBED_KEY)) {
-      return false;
-    }
-
-    // Avoid prompting more than once per session if user already saw/dismissed a prompt
-    if (!fromUserGesture && readStorageFlag(window.sessionStorage, SESSION_PROMPTED_KEY)) {
-      return false;
-    }
-
-    const camNeedsPrompt = !camAlreadyGranted && (camState === 'prompt' || camState === 'unsupported');
-    const micNeedsPrompt = !micAlreadyGranted && (micState === 'prompt' || micState === 'unsupported');
+    const camNeedsPrompt = !camAlreadyGranted && deviceInfo.hasVideoHardware && camState !== 'denied';
+    const micNeedsPrompt = !micAlreadyGranted && deviceInfo.hasAudioHardware && micState !== 'denied';
 
     if (!camNeedsPrompt && !micNeedsPrompt) {
       return false;
     }
 
-    let result: ProbeResult = { ok: false };
+    const startedAt = Date.now();
+    let result: ProbeResult = { ok: false, gotVideo: false, gotAudio: false };
+
     if (camNeedsPrompt && micNeedsPrompt) {
       result = await probeMedia({ video: true, audio: true });
-      if (!result.ok && result.errorName !== 'NotAllowedError') {
+      // If combined request failed due to hardware/constraint issue (e.g. PC has mic but no webcam), probe separately
+      if (!result.ok && result.errorName !== 'NotAllowedError' && result.errorName !== 'PermissionDeniedError') {
         const micRes = await probeMedia({ audio: true });
         const camRes = await probeMedia({ video: true });
-        result = { ok: micRes.ok || camRes.ok, errorName: micRes.errorName || camRes.errorName };
+        result = {
+          ok: micRes.ok || camRes.ok,
+          gotVideo: camRes.gotVideo,
+          gotAudio: micRes.gotAudio,
+          errorName: micRes.errorName || camRes.errorName,
+        };
       }
     } else if (camNeedsPrompt) {
       result = await probeMedia({ video: true });
@@ -141,33 +200,33 @@ async function requestCameraAndMicNow(fromUserGesture = false): Promise<boolean>
     }
 
     if (result.ok) {
-      writeStorageFlag(window.localStorage, LOCAL_PROBED_KEY);
-      writeStorageFlag(window.sessionStorage, SESSION_PROMPTED_KEY);
       return false;
-    }
-
-    if (camState === 'unsupported' && micState === 'unsupported') {
-      writeStorageFlag(window.localStorage, LOCAL_PROBED_KEY);
     }
 
     if (fromUserGesture) {
-      writeStorageFlag(window.sessionStorage, SESSION_PROMPTED_KEY);
       return false;
     }
 
-    // Only wait for a single first-gesture fallback if the browser silently blocked the non-gesture
-    // call while permissions are still in 'prompt' state (common on Safari / mobile browsers).
+    const elapsedMs = Date.now() - startedAt;
     const [afterCam, afterMic] = await Promise.all([
       queryPermissionState('camera'),
       queryPermissionState('microphone'),
     ]);
 
     if (afterCam === 'denied' && afterMic === 'denied') {
-      writeStorageFlag(window.sessionStorage, SESSION_PROMPTED_KEY);
       return false;
     }
 
-    return afterCam === 'prompt' || afterMic === 'prompt';
+    // If the browser rejected almost instantaneously (< 350ms) without showing a prompt
+    // (common on Safari / iOS / Mobile browsers requiring a real user click),
+    // wait for a single genuine tap/click activation to show the prompt.
+    const stillPromptable =
+      afterCam === 'prompt' ||
+      afterCam === 'unsupported' ||
+      afterMic === 'prompt' ||
+      afterMic === 'unsupported';
+
+    return elapsedMs < 350 && stillPromptable;
   })().finally(() => {
     activeRequestPromise = null;
   });
@@ -179,7 +238,8 @@ function bindFirstInteractionFallback(): void {
   if (gestureFallbackBound || typeof window === 'undefined') return;
   gestureFallbackBound = true;
 
-  const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown'];
+  // Use click / touchend / keydown (true user activation events in Safari, iOS, and Chrome)
+  const events: Array<keyof WindowEventMap> = ['click', 'touchend', 'keydown'];
 
   const cleanup = () => {
     events.forEach((evt) => {

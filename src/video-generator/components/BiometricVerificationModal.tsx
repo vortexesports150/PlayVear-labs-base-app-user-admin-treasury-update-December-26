@@ -27,6 +27,10 @@ import {
   verifyConsentVideoWithServer,
   ConsentVideoVerificationResult,
 } from '../../utils/biometricVerification';
+import {
+  clearMediaPermissionGrant,
+  markMediaPermissionsGranted,
+} from '../../utils/mediaPermissions';
 
 interface BiometricVerificationModalProps {
   isOpen: boolean;
@@ -599,7 +603,8 @@ export function BiometricVerificationModal({
         { video: true, audio: false },
       ];
 
-      for (const constraints of constraintAttempts) {
+      for (let i = 0; i < constraintAttempts.length; i++) {
+        const constraints = constraintAttempts[i];
         if (cameraSessionIdRef.current !== sessionId || !isOpenRef.current) {
           return;
         }
@@ -608,6 +613,20 @@ export function BiometricVerificationModal({
           break;
         } catch (attemptErr: any) {
           lastErr = attemptErr;
+          const errName = attemptErr?.name || '';
+          const isPermDenied =
+            errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+          if (isPermDenied) {
+            if (!constraints.audio) {
+              break;
+            }
+            const videoOnlyIdx = constraintAttempts.findIndex((c, idx) => idx > i && !c.audio);
+            if (videoOnlyIdx !== -1) {
+              i = videoOnlyIdx - 1;
+            } else {
+              break;
+            }
+          }
         }
       }
 
@@ -627,6 +646,11 @@ export function BiometricVerificationModal({
         mediaStream.getTracks().forEach((track) => track.stop());
         throw new Error('No live video track available');
       }
+
+      markMediaPermissionsGranted({
+        cam: true,
+        mic: mediaStream.getAudioTracks().length > 0,
+      });
 
       videoTracks[0].onended = () => {
         if (cameraSessionIdRef.current === sessionId && isOpenRef.current) {
@@ -668,8 +692,9 @@ export function BiometricVerificationModal({
         errMsg.includes('permission') ||
         errMsg.includes('denied')
       ) {
+        clearMediaPermissionGrant('both');
         setCameraError(
-          'ক্যামেরা ও মাইক্রোফোন পারমিশন ব্লক করা আছে। ব্রাউজারের অ্যাড্রেস বার থেকে Camera এবং Microphone Allow করে Retry চাপুন।'
+          'ক্যামেরা ও মাইক্রোফোন পারমিশন ব্লক করা আছে। ব্রাউজারের অ্যাড্রেস বারের Lock/Settings আইকন এবং আপনার ডিভাইসের Settings → Apps → Browser → Permissions থেকে Camera ও Microphone Allow করে "আবার চেষ্টা করুন" চাপুন।'
         );
       } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
         setCameraError('কোনো ক্যামেরা পাওয়া যায়নি। ক্যামেরা সংযুক্ত করে Retry চাপুন।');
@@ -704,6 +729,7 @@ export function BiometricVerificationModal({
         audioStream.getTracks().forEach((t) => t.stop());
         return;
       }
+      markMediaPermissionsGranted({ mic: true });
       streamRef.current.getAudioTracks().forEach((t) => {
         try {
           streamRef.current?.removeTrack(t);
@@ -712,10 +738,20 @@ export function BiometricVerificationModal({
       });
       streamRef.current.addTrack(newAudioTrack);
       attachAudioMeter(streamRef.current);
-    } catch {
-      setActionError(
-        'মাইক্রোফোন পারমিশন ব্লক করা আছে। ব্রাউজার সেটিংস থেকে Microphone Allow করে আবার চেষ্টা করুন।'
-      );
+    } catch (err: any) {
+      const errName = err?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        clearMediaPermissionGrant('mic');
+        setActionError(
+          'মাইক্রোফোন পারমিশন ব্লক করা আছে। ব্রাউজার ও ডিভাইসের Settings থেকে Microphone Allow করে আবার চেষ্টা করুন।'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setActionError('কোনো মাইক্রোফোন ডিভাইস পাওয়া যায়নি।');
+      } else {
+        setActionError(
+          'মাইক্রোফোন চালু করা যায়নি। ব্রাউজার সেটিংস থেকে Microphone Allow করে আবার চেষ্টা করুন।'
+        );
+      }
     } finally {
       setIsEnablingMic(false);
     }

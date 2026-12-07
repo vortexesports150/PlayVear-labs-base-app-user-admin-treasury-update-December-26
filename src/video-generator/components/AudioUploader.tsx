@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Square, Upload, Play, Pause, Volume2, Check, Trash2 } from 'lucide-react';
+import { Mic, Square, Upload, Play, Pause, Volume2, Check, Trash2, AlertCircle } from 'lucide-react';
 import { PlayvearIcon } from '../../components/PlayvearIcon';
 import { VoiceRecorder, generateSyntheticBeepAudio } from '../utils/audio';
 
@@ -36,6 +36,7 @@ export const AudioUploader: React.FC<AudioUploaderProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<VoiceRecorder | null>(null);
   const timerRef = useRef<any>(null);
@@ -49,6 +50,7 @@ export const AudioUploader: React.FC<AudioUploaderProps> = ({
 
   const startLiveRecording = async () => {
     try {
+      setMicError(null);
       recorderRef.current = new VoiceRecorder();
       await recorderRef.current.start();
       setIsRecording(true);
@@ -65,7 +67,16 @@ export const AudioUploader: React.FC<AudioUploaderProps> = ({
       }, 1000);
     } catch (err: any) {
       console.error('Mic access error:', err);
-      alert('Microphone access denied or not available. Please allow microphone permission.');
+      const errName = err?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setMicError(
+          'Microphone permission blocked. Allow Microphone in your browser address bar and device Settings, then click Record again.'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setMicError('No microphone detected on this device.');
+      } else {
+        setMicError('Could not access microphone. Please allow microphone permission and try again.');
+      }
     }
   };
 
@@ -233,6 +244,13 @@ export const AudioUploader: React.FC<AudioUploaderProps> = ({
               <span className="text-[10px] text-slate-500 mt-0.5">Select MP3 or WAV</span>
             </button>
           </div>
+
+          {micError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+              <span>{micError}</span>
+            </div>
+          )}
 
           {/* Quick Sample Voice Button */}
           <div className="flex items-center justify-between p-2.5 rounded-lg border border-slate-800/80 bg-slate-900/30">

@@ -1,3 +1,8 @@
+import {
+  clearMediaPermissionGrant,
+  markMediaPermissionsGranted,
+} from '../../utils/mediaPermissions';
+
 // Helper to record microphone audio directly in browser
 export class VoiceRecorder {
   private mediaRecorder: MediaRecorder | null = null;
@@ -7,7 +12,18 @@ export class VoiceRecorder {
 
   async start(): Promise<void> {
     this.audioChunks = [];
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw new Error('Microphone recording requires HTTPS in a supported browser.');
+    }
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      markMediaPermissionsGranted({ mic: true });
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        clearMediaPermissionGrant('mic');
+      }
+      throw err;
+    }
     this.startTime = Date.now();
 
     // Select best supported MIME type

@@ -22,6 +22,10 @@ import {
 } from '../lib/firebase';
 import type { GoogleUser } from './GoogleAuthModal';
 import { CHARACTERS, CharacterId } from '../types';
+import {
+  clearMediaPermissionGrant,
+  markMediaPermissionsGranted,
+} from '../utils/mediaPermissions';
 
 export interface ClonedVoiceItem {
   id: string;
@@ -234,17 +238,33 @@ export const VoiceCloningModal: React.FC<VoiceCloningModalProps> = ({
       onOpenAccessPass?.();
       return;
     }
+    let stream: MediaStream | null = null;
     try {
       setErrorMessage(null);
       setVerificationStatus('idle');
       setAccuracy(0);
       setIsSpeakingDetected(false);
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : 'audio/webm';
-      const mediaRecorder = new MediaRecorder(stream, { mimeType: mime });
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        setErrorMessage('এই ব্রাউজারে মাইক্রোফোন সাপোর্ট করছে না। অনুগ্রহ করে HTTPS-এ Chrome বা Safari ব্যবহার করুন।');
+        return;
+      }
+
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      markMediaPermissionsGranted({ mic: true });
+
+      const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav'];
+      const mime = mimeCandidates.find((t) => {
+        try {
+          return typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t);
+        } catch {
+          return false;
+        }
+      }) || '';
+      const mediaRecorder = mime
+        ? new MediaRecorder(stream, { mimeType: mime })
+        : new MediaRecorder(stream);
+      const activeMime = mediaRecorder.mimeType || mime || 'audio/webm';
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -255,10 +275,10 @@ export const VoiceCloningModal: React.FC<VoiceCloningModalProps> = ({
       };
 
       mediaRecorder.onstop = () => {
-        const recordedBlob = new Blob(audioChunksRef.current, { type: mime });
+        const recordedBlob = new Blob(audioChunksRef.current, { type: activeMime });
         setRecordedAudioBlob(recordedBlob);
         setRecordedAudioUrl(URL.createObjectURL(recordedBlob));
-        stream.getTracks().forEach((track) => track.stop());
+        stream?.getTracks().forEach((track) => track.stop());
 
         transcribeAndVerify(recordedBlob, activeScript);
       };
@@ -307,8 +327,23 @@ export const VoiceCloningModal: React.FC<VoiceCloningModalProps> = ({
           return prev - 1;
         });
       }, 1000);
-    } catch (err) {
-      setErrorMessage('Microphone access denied. Please allow microphone permissions.');
+    } catch (err: any) {
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+      const errName = err?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        clearMediaPermissionGrant('mic');
+        setErrorMessage(
+          'Microphone access denied. Please allow Microphone permission in both your browser address bar and device Settings.'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setErrorMessage('No microphone device found. Please connect a microphone and try again.');
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        setErrorMessage('Microphone is currently in use by another app. Close it and try again.');
+      } else {
+        setErrorMessage('Could not start microphone recording. Please allow microphone permissions.');
+      }
     }
   };
 
