@@ -31,6 +31,7 @@ import {
   clearMediaPermissionGrant,
   markMediaPermissionsGranted,
 } from '../../utils/mediaPermissions';
+import { getApiUrl } from '../../utils/apiUrl';
 
 interface BiometricVerificationModalProps {
   isOpen: boolean;
@@ -79,36 +80,51 @@ async function withSuppressedTfliteInfoLogs<T>(fn: () => Promise<T>): Promise<T>
   }
 }
 
+async function createLandmarkerFromWasmBase(wasmBaseUrl: string, modelAssetPath: string): Promise<FaceLandmarker> {
+  const vision = await FilesetResolver.forVisionTasks(wasmBaseUrl);
+  // Prefer CPU (XNNPACK WASM SIMD) first so MediaPipe's WebGL GPU delegate never locks
+  // or stalls the live <video> decode surface on mobile/desktop GPUs or inside iframes.
+  try {
+    return await FaceLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath,
+        delegate: 'CPU',
+      },
+      runningMode: 'VIDEO',
+      numFaces: 2,
+      minFaceDetectionConfidence: 0.55,
+      minFacePresenceConfidence: 0.55,
+      minTrackingConfidence: 0.55,
+    });
+  } catch {
+    return await FaceLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath,
+        delegate: 'GPU',
+      },
+      runningMode: 'VIDEO',
+      numFaces: 2,
+      minFaceDetectionConfidence: 0.55,
+      minFacePresenceConfidence: 0.55,
+      minTrackingConfidence: 0.55,
+    });
+  }
+}
+
 async function getSharedFaceLandmarker(): Promise<FaceLandmarker> {
   if (!sharedLandmarkerPromise) {
     sharedLandmarkerPromise = withSuppressedTfliteInfoLogs(async () => {
-      const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
-      // Prefer CPU (XNNPACK WASM SIMD) first so MediaPipe's WebGL GPU delegate never locks
-      // or stalls the live <video> decode surface on mobile/desktop GPUs or inside iframes.
       try {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: '/mediapipe/face_landmarker.task',
-            delegate: 'CPU',
-          },
-          runningMode: 'VIDEO',
-          numFaces: 2,
-          minFaceDetectionConfidence: 0.55,
-          minFacePresenceConfidence: 0.55,
-          minTrackingConfidence: 0.55,
-        });
-      } catch {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: '/mediapipe/face_landmarker.task',
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numFaces: 2,
-          minFaceDetectionConfidence: 0.55,
-          minFacePresenceConfidence: 0.55,
-          minTrackingConfidence: 0.55,
-        });
+        return await createLandmarkerFromWasmBase('/mediapipe/wasm', '/mediapipe/face_landmarker.task');
+      } catch (localErr) {
+        const backendOrigin = getApiUrl('/api/health').replace(/\/api\/health$/, '');
+        if (backendOrigin && /^https?:\/\//i.test(backendOrigin)) {
+          return await createLandmarkerFromWasmBase(
+            `${backendOrigin}/mediapipe/wasm`,
+            '/mediapipe/face_landmarker.task'
+          );
+        }
+        throw localErr;
       }
     }).catch((err) => {
       sharedLandmarkerPromise = null;

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "npm install --legacy-peer-deps && vite build",
+    "build": "npm install --legacy-peer-deps && vite build && mkdir -p dist/mediapipe/wasm && cp -rf node_modules/@mediapipe/tasks-vision/wasm/. dist/mediapipe/wasm/",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
