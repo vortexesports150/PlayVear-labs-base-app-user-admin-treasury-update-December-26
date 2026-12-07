@@ -71,6 +71,14 @@ const ALLOWED_TEMPLATES: MotionExplainerTemplate[] = [
   'before_after',
   'donut_gauge',
   'image_showcase',
+  'quote_card',
+  'progressive_stepper',
+  'mind_map',
+  'pyramid',
+  'cycle_loop',
+  'funnel',
+  'versus_battle',
+  'progress_meter',
 ];
 
 const ALLOWED_ENTER_ANIMS: MotionExplainerEnterAnim[] = [
@@ -1087,6 +1095,12 @@ function buildFallbackExplainerPlan(
     const chunkVisualHit = detectLargeVisualSubject(textChunk);
     const enumeratedEntities = extractEnumeratedParts(textChunk);
     const multiSlotCycle: MotionExplainerTemplate[] = [
+      'progressive_stepper',
+      'mind_map',
+      'pyramid',
+      'cycle_loop',
+      'funnel',
+      'versus_battle',
       'hub_spoke',
       'matrix_2x2',
       'before_after',
@@ -1346,7 +1360,7 @@ function buildFallbackExplainerPlan(
       topHeadline3d: template === 'headline' || sceneIdx % 2 === 0 || hasNumbers,
       layout3d: inferContextualLayout3d({ sceneKind, template, slots }),
       statPercent:
-        (template === 'stat_highlight' || template === 'donut_gauge') && spokenPercent !== null
+        (template === 'stat_highlight' || template === 'donut_gauge' || template === 'progress_meter') && spokenPercent !== null
           ? spokenPercent
           : undefined,
       statLabel: undefined,
@@ -1571,17 +1585,21 @@ function normalizeExplainerPlan(
         rawTpl === 'qa_callout' ||
         rawTpl === 'stat_highlight' ||
         rawTpl === 'donut_gauge' ||
+        rawTpl === 'quote_card' ||
+        rawTpl === 'progress_meter' ||
         rawTpl === 'image_showcase');
 
     if (
       expandedRawSlots.length >= 2 &&
-      (template === 'headline' || template === 'image_showcase')
+      (template === 'headline' || template === 'image_showcase' || template === 'quote_card')
     ) {
-      template = 'numbered_list';
+      template = expandedRawSlots.length === 2 ? 'comparison' : 'numbered_list';
     } else if (
       expandedRawSlots.length === 1 &&
       template !== 'stat_highlight' &&
       template !== 'donut_gauge' &&
+      template !== 'progress_meter' &&
+      template !== 'quote_card' &&
       template !== 'image_showcase' &&
       !(isRegen && llmPickedExplicitSingleFriendly) &&
       (expandedRawSlots[0]?.recommendedMediaSize === 'large' ||
@@ -1593,13 +1611,20 @@ function normalizeExplainerPlan(
     }
 
     if (
-      (template === 'stat_highlight' || template === 'donut_gauge') &&
+      (template === 'stat_highlight' || template === 'donut_gauge' || template === 'progress_meter') &&
       extractSpokenPercentFromWords(sceneWords) === null
     ) {
       template = expandedRawSlots.length >= 2 ? 'numbered_list' : 'headline';
     }
 
-    const maxAllowedSlots = template === 'numbered_list' || template === 'timeline' ? 6 : 4;
+    const maxAllowedSlots =
+      template === 'numbered_list' || template === 'timeline' || template === 'progressive_stepper'
+        ? 6
+        : template === 'pyramid' || template === 'funnel' || template === 'cycle_loop' || template === 'matrix_2x2' || template === 'mind_map'
+        ? 4
+        : template === 'versus_battle'
+        ? 2
+        : 4;
     const rawSlots = expandedRawSlots.slice(0, maxAllowedSlots);
     const slots: MotionExplainerSlot[] = [];
     let prevAlignedRevealSec = start;
@@ -1745,11 +1770,18 @@ function normalizeExplainerPlan(
     // Guarantee visible template variety on Regenerate when same scene index repeats the exact old template
     if (isRegen && prevSameIdxScene?.template && template === prevSameIdxScene.template) {
       if (slots.length <= 1) {
-        const singleOpts: MotionExplainerTemplate[] = ['qa_callout', 'image_showcase', 'headline'];
+        const singleOpts: MotionExplainerTemplate[] = [
+          'qa_callout',
+          'image_showcase',
+          'headline',
+          'quote_card',
+          'progress_meter',
+        ];
         const alt = singleOpts.find((t) => t !== template);
         if (alt) template = alt;
       } else if (slots.length === 2) {
         const twoOpts: MotionExplainerTemplate[] = [
+          'versus_battle',
           'before_after',
           'comparison',
           'flowchart',
@@ -1767,6 +1799,11 @@ function normalizeExplainerPlan(
         }
       } else {
         const multiOpts: MotionExplainerTemplate[] = [
+          'progressive_stepper',
+          'mind_map',
+          'pyramid',
+          'cycle_loop',
+          'funnel',
           'hub_spoke',
           'matrix_2x2',
           'flowchart',
@@ -2007,7 +2044,7 @@ function normalizeExplainerPlan(
           ? r.layout3d
           : inferContextualLayout3d({ sceneKind, template, slots }),
       statPercent: (() => {
-        if (template !== 'stat_highlight' && template !== 'donut_gauge') return undefined;
+        if (template !== 'stat_highlight' && template !== 'donut_gauge' && template !== 'progress_meter') return undefined;
         const spokenPct = extractSpokenPercentFromWords(sceneWords);
         if (spokenPct !== null) {
           const llmPct = Number(r.statPercent);
@@ -2018,7 +2055,7 @@ function normalizeExplainerPlan(
         return undefined;
       })(),
       statLabel: (() => {
-        if (template !== 'stat_highlight' && template !== 'donut_gauge') return undefined;
+        if (template !== 'stat_highlight' && template !== 'donut_gauge' && template !== 'progress_meter') return undefined;
         const cleanStatLbl = enforceStrictScriptText({
           candidate: r.statLabel,
           sceneWords,
@@ -2137,9 +2174,9 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
     englishFont: 'DejaVu Serif',
     leadPaletteId: 'claude_paper',
     leadEnterAnim: 'split_unfold',
-    openingTemplates: ['qa_callout', 'before_after', 'timeline'],
-    preferredTemplates: ['qa_callout', 'timeline', 'matrix_2x2', 'before_after', 'stat_highlight'],
-    brief: 'Light frosty paper journalism style with Serif typography, crisp editorial callouts, before/after splits, and timeline progressions.',
+    openingTemplates: ['quote_card', 'qa_callout', 'before_after', 'timeline'],
+    preferredTemplates: ['quote_card', 'progressive_stepper', 'qa_callout', 'timeline', 'matrix_2x2', 'before_after', 'stat_highlight'],
+    brief: 'Light frosty paper journalism style with Serif typography, editorial quote cards, sequential steppers, crisp callouts, and before/after splits.',
   },
   {
     name: 'Obsidian Neon Cyber 3D',
@@ -2148,9 +2185,9 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
     englishFont: 'JetBrains Mono',
     leadPaletteId: 'obsidian_gold',
     leadEnterAnim: 'zoom_blur',
-    openingTemplates: ['hub_spoke', 'flowchart', 'donut_gauge'],
-    preferredTemplates: ['hub_spoke', 'flowchart', 'donut_gauge', 'matrix_2x2', 'comparison'],
-    brief: 'High-contrast obsidian gold/neon 3D tech aesthetic with geometric Mina & JetBrains Mono fonts, hub-spoke diagrams, radial gauges, and fullscreen graphics takeovers.',
+    openingTemplates: ['versus_battle', 'hub_spoke', 'flowchart', 'donut_gauge'],
+    preferredTemplates: ['versus_battle', 'mind_map', 'pyramid', 'progress_meter', 'hub_spoke', 'flowchart', 'donut_gauge', 'matrix_2x2'],
+    brief: 'High-contrast obsidian gold/neon 3D tech aesthetic with geometric Mina & JetBrains Mono fonts, duel battles, mind maps, pyramid tiers, and fullscreen graphics takeovers.',
   },
   {
     name: 'Floating Transparent Minimal',
@@ -2159,9 +2196,9 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
     englishFont: 'Poppins',
     leadPaletteId: 'electric_indigo',
     leadEnterAnim: 'elastic_bounce',
-    openingTemplates: ['before_after', 'comparison', 'qa_callout'],
-    preferredTemplates: ['before_after', 'comparison', 'qa_callout', 'image_showcase', 'formula'],
-    brief: 'Borderless floating overlay typography over video with bouncy Baloo Da 2 font, strong dark outlines, side-by-side contrasts, and sleek presenter PiP transitions.',
+    openingTemplates: ['cycle_loop', 'before_after', 'comparison', 'qa_callout'],
+    preferredTemplates: ['cycle_loop', 'quote_card', 'before_after', 'comparison', 'qa_callout', 'image_showcase', 'formula'],
+    brief: 'Borderless floating overlay typography over video with bouncy Baloo Da 2 font, revolving habit loops, quote insights, and sleek presenter PiP transitions.',
   },
   {
     name: 'Glass Dark Bold Bento',
@@ -2170,9 +2207,9 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
     englishFont: 'Poppins',
     leadPaletteId: 'emerald_pro',
     leadEnterAnim: 'draw_sweep',
-    openingTemplates: ['matrix_2x2', 'hub_spoke', 'comparison'],
-    preferredTemplates: ['matrix_2x2', 'hub_spoke', 'before_after', 'numbered_list', 'flowchart'],
-    brief: 'Deep translucent frosted bento grids with Charukola Unicode display lettering, multi-card 2x2 matrices, emerald/violet accents, and kinetic reveal sweeps.',
+    openingTemplates: ['funnel', 'matrix_2x2', 'hub_spoke', 'comparison'],
+    preferredTemplates: ['funnel', 'pyramid', 'progressive_stepper', 'matrix_2x2', 'hub_spoke', 'before_after', 'numbered_list'],
+    brief: 'Deep translucent frosted bento grids with Charukola Unicode display lettering, pipeline funnels, pyramid hierarchies, stepper ladders, and kinetic reveal sweeps.',
   },
   {
     name: 'Vox Data & Analytics Impact',
@@ -2181,9 +2218,9 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
     englishFont: 'JetBrains Mono',
     leadPaletteId: 'vox_amber',
     leadEnterAnim: 'slide_up',
-    openingTemplates: ['stat_highlight', 'donut_gauge', 'flowchart'],
-    preferredTemplates: ['donut_gauge', 'stat_highlight', 'formula', 'flowchart', 'timeline'],
-    brief: 'Bold Vox documentary data-card direction with amber/crimson highlights, Ador Noakhali heavy display headlines, radial gauges, and dynamic split-screen framing.',
+    openingTemplates: ['progress_meter', 'stat_highlight', 'donut_gauge', 'flowchart'],
+    preferredTemplates: ['progress_meter', 'funnel', 'versus_battle', 'donut_gauge', 'stat_highlight', 'formula', 'flowchart'],
+    brief: 'Bold Vox documentary data-card direction with amber/crimson highlights, animated progress growth meters, stage funnels, vs battles, and dynamic split-screen framing.',
   },
   {
     name: 'Classic Editorial Storyboard',
@@ -2192,9 +2229,9 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
     englishFont: 'DejaVu Serif',
     leadPaletteId: 'midnight_violet',
     leadEnterAnim: 'type_reveal',
-    openingTemplates: ['timeline', 'comparison', 'qa_callout'],
-    preferredTemplates: ['timeline', 'comparison', 'qa_callout', 'image_showcase', 'numbered_list'],
-    brief: 'Clean editorial documentary rhythm with Kalpurush font, chronological timelines, comparison cards, and smooth presenter half/closeup camera shifts.',
+    openingTemplates: ['quote_card', 'timeline', 'comparison', 'qa_callout'],
+    preferredTemplates: ['quote_card', 'progressive_stepper', 'cycle_loop', 'timeline', 'comparison', 'qa_callout', 'image_showcase'],
+    brief: 'Clean editorial documentary rhythm with Kalpurush font, quote insights, progressive step-by-step ladders, revolving loops, and smooth camera shifts.',
   },
 ];
 
@@ -2344,7 +2381,14 @@ TYPOGRAPHY & ANIMATION (VARY EVERY SCENE):
 - "englishFontFamily" from [${ALLOWED_ENGLISH_FONTS.join(', ')}].
 - Vary "enterAnim" [${ALLOWED_ENTER_ANIMS.join(', ')}] & "iconMotion" [${ALLOWED_ICON_MOTIONS.join(', ')}] consecutively.
 - High-contrast hex colors: dark text "#1f2937" + outlineWidth:0/glowStrength:0 on claude_paper; bright "#ffffff" + outlineColor:"#05070d" on dark/transparent.
-- Templates: headline, image_showcase, numbered_list, flowchart, comparison, before_after, matrix_2x2, hub_spoke, formula, stat_highlight, donut_gauge, qa_callout, timeline.
+- Templates (21 COMPLETE Pro Visual Suite):
+  * Hooks & Intros: headline, qa_callout, quote_card (insight quotes with stylized quotation marks)
+  * Sequential & Steps: numbered_list, timeline, progressive_stepper (1->2->3 sequential spotlight ladder where current step glows and prior steps dim)
+  * Hierarchy & Web: hub_spoke, matrix_2x2, mind_map (central core with radiating branches), pyramid (3-4 tier hierarchy levels base-to-peak)
+  * Processes & Change: flowchart, formula, cycle_loop (circular revolving process wheel/habit loop), funnel (tapered conversion/filtering pipeline)
+  * Comparisons & Debates: comparison, before_after, versus_battle (duel split with central glowing VS badge)
+  * Data & Metrics: stat_highlight, donut_gauge, progress_meter (horizontal progress/growth scale bar)
+  * Hero Media: image_showcase (large cutout showcase)
 - Always provide closest "iconId" (${compactIconCatalogGuide}).
 - Align every slot "revealAtSec" to exact spoken word start within [scene start, scene end - 0.3].
 

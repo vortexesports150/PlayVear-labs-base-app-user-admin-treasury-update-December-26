@@ -34,6 +34,10 @@ import { ENGLISH_CAPTION_FONT, formatAssWordWithEnglishFont } from '../utils/eng
 
 const execFileAsync = promisify(execFile);
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
 function escapeAssText(text: string): string {
   return (text || '')
     .replace(/\uFFFD/g, '')
@@ -771,6 +775,189 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       );
     }
 
+    // Layer 2b: Quote Card Decorative Giant Quotation Marks
+    if (layout.quoteMeta) {
+      const qm = layout.quoteMeta;
+      lines.push(
+        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${qm.openQuote.x},${qm.openQuote.y})\\fn${sceneEnFont}\\fs${qm.openQuote.sizePx}\\1c&H${accentBGR}&\\1a&H50&\\fad(120,90)}“`
+      );
+      if (qm.closeQuote) {
+        lines.push(
+          `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${qm.closeQuote.x},${qm.closeQuote.y})\\fn${sceneEnFont}\\fs${qm.closeQuote.sizePx}\\1c&H${accentBGR}&\\1a&H50&\\fad(120,90)}”`
+        );
+      }
+    }
+
+    // Layer 2c: Progressive Stepper Vertical Track & Milestone Badges
+    if (layout.stepperMeta) {
+      const st = layout.stepperMeta;
+      const trackH = Math.max(8, st.trackY2 - st.trackY1);
+      const trackCy = Math.round(st.trackY1 + trackH / 2);
+      lines.push(
+        `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${st.trackX},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H70&\\fscy10\\t(0,350,\\fscy100)\\fad(120,100)}${buildRectPath(st.thickness, trackH)}{\\p0}`
+      );
+      for (const step of st.steps) {
+        const d = step.radius * 2;
+        const stepSlot = layout.slots[step.slotIndex];
+        const stepRev = stepSlot ? Math.max(startSec, Math.min(endSec - 0.1, stepSlot.revealAtSec)) : startSec;
+        const stepAss = formatAssTime(stepRev);
+        lines.push(
+          `Dialogue: 3,${stepAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${step.cx},${step.cy})\\p1\\bord2\\1c&H${subCardBGR}&\\1a&H10&\\3c&H${accentBGR}&\\3a&H20&\\fscx50\\fscy50\\t(0,200,\\fscx100\\fscy100)\\fad(80,90)}${buildRoundedBoxPath(d, d, step.radius)}{\\p0}`
+        );
+        lines.push(
+          `Dialogue: 4,${stepAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${step.cx},${step.cy})\\fn${sceneEnFont}\\fs${Math.round(step.radius * 1.05)}\\b1\\1c&H${importantBGR}&\\fad(80,90)}${step.stepNumber}`
+        );
+      }
+    }
+
+    // Layer 2d: Mind Map Radial Branch Connectors & Center Node
+    if (layout.mindMapMeta) {
+      const mm = layout.mindMapMeta;
+      for (const br of mm.branches) {
+        const ln = buildCenteredLinePath(br.x1, br.y1, br.x2, br.y2, 3);
+        lines.push(
+          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${ln.cx},${ln.cy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H65&\\fad(160,100)}${ln.path}{\\p0}`
+        );
+      }
+      const cR = clamp(Math.round(mm.centerH * 0.28), 12, 28);
+      lines.push(
+        `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${mm.centerX},${mm.centerY})\\p1\\bord2\\1c&H${subCardBGR}&\\1a&H10&\\3c&H${accentBGR}&\\3a&H15&\\fad(120,100)}${buildRoundedBoxPath(mm.centerW, mm.centerH, cR)}{\\p0}`
+      );
+      const ctFit = mm.centerTitleSpec.fittedText ?? fitExplainerText(scene.title, mm.centerTitleSpec.maxW, mm.centerTitleSpec.fontSize, 2).text;
+      const ctFmt = formatAssMultilineExplainerText(ctFit, sceneFont, sceneEnFont, mm.centerTitleSpec.fontSize, titleBGR, importantBGR, scene.importantWords, false);
+      lines.push(
+        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${mm.centerX},${mm.centerY})\\fn${sceneFont}\\fs${mm.centerTitleSpec.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(120,100)}${ctFmt.assText}`
+      );
+    }
+
+    // Layer 2e: Pyramid Hierarchy Decorative Tiers & Badges
+    if (layout.pyramidMeta) {
+      const pm = layout.pyramidMeta;
+      for (const t of pm.tiers) {
+        const slotItem = layout.slots[t.slotIndex];
+        const tRev = slotItem ? Math.max(startSec, Math.min(endSec - 0.1, slotItem.revealAtSec)) : startSec;
+        const tAss = formatAssTime(tRev);
+        const bW = 34;
+        const bH = 22;
+        const bCx = t.x + 24;
+        const bCy = Math.round(t.y + t.h / 2);
+        lines.push(
+          `Dialogue: 4,${tAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\p1\\bord1\\1c&H${accentBGR}&\\1a&H20&\\3c&H${accentBGR}&\\3a&H60&\\fad(100,90)}${buildRoundedBoxPath(bW, bH, 6)}{\\p0}`
+        );
+        lines.push(
+          `Dialogue: 4,${tAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\fn${sceneEnFont}\\fs13\\b1\\1c&H${importantBGR}&\\fad(100,90)}L${t.levelNum}`
+        );
+      }
+    }
+
+    // Layer 2f: Cycle Loop Revolving Orbit Path & Directional Connectors
+    if (layout.cycleMeta) {
+      const cm = layout.cycleMeta;
+      const orbitD = cm.radius * 2;
+      lines.push(
+        `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${cm.centerX},${cm.centerY})\\p1\\bord2\\1c&H000000&\\1a&HFF&\\3c&H${accentBGR}&\\3a&H75&\\fad(140,100)}${buildRoundedBoxPath(orbitD, orbitD, cm.radius)}{\\p0}`
+      );
+      for (const arr of cm.arrows) {
+        lines.push(
+          `Dialogue: 3,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${arr.arrowCx},${arr.arrowCy})\\fn${sceneEnFont}\\fs20\\frz${arr.angleDeg}\\1c&H${importantBGR}&\\fad(120,90)}➔`
+        );
+      }
+    }
+
+    // Layer 2g: Funnel Pipeline Stage Number Badges
+    if (layout.funnelMeta) {
+      const fm = layout.funnelMeta;
+      for (const st of fm.stages) {
+        const slotItem = layout.slots[st.slotIndex];
+        const fRev = slotItem ? Math.max(startSec, Math.min(endSec - 0.1, slotItem.revealAtSec)) : startSec;
+        const fAss = formatAssTime(fRev);
+        const bW = 32;
+        const bH = 20;
+        const bCx = st.x + 22;
+        const bCy = Math.round(st.y + st.h / 2);
+        const stNumStr = String(st.stageIndex + 1).padStart(2, '0');
+        lines.push(
+          `Dialogue: 4,${fAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\p1\\bord1\\1c&H${accentBGR}&\\1a&H20&\\3c&H${accentBGR}&\\3a&H60&\\fad(100,90)}${buildRoundedBoxPath(bW, bH, 5)}{\\p0}`
+        );
+        lines.push(
+          `Dialogue: 4,${fAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\fn${sceneEnFont}\\fs12\\b1\\1c&H${importantBGR}&\\fad(100,90)}${stNumStr}`
+        );
+      }
+    }
+
+    // Layer 2h: Versus Battle Central Glowing "VS" Badge
+    if (layout.versusMeta) {
+      const vm = layout.versusMeta;
+      const vsR = vm.badgeRadius;
+      const vsD = vsR * 2;
+      if (vm.dividerX !== undefined) {
+        const divH = Math.round(boxRect.h * 0.76);
+        lines.push(
+          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.dividerX},${vm.vsBadgeCy})\\p1\\bord0\\1c&HFFFFFF&\\1a&HD0&\\fad(140,100)}${buildRectPath(2, divH)}{\\p0}`
+        );
+      } else if (vm.dividerY !== undefined) {
+        const divW = Math.round(boxRect.w * 0.76);
+        lines.push(
+          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.dividerY})\\p1\\bord0\\1c&HFFFFFF&\\1a&HD0&\\fad(140,100)}${buildRectPath(divW, 2)}{\\p0}`
+        );
+      }
+      if (is3dLayout) {
+        lines.push(
+          `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx + 3},${vm.vsBadgeCy + 5})\\p1\\bord0\\1c&H${accentDepthBGR}&\\1a&H20&\\fad(100,90)}${buildRoundedBoxPath(vsD, vsD, vsR)}{\\p0}`
+        );
+      }
+      lines.push(
+        `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.vsBadgeCy})\\p1\\bord3\\1c&H${subCardBGR}&\\1a&H08&\\3c&H${importantBGR}&\\3a&H10&\\fscx40\\fscy40\\t(0,250,\\fscx100\\fscy100)\\fad(80,90)}${buildRoundedBoxPath(vsD, vsD, vsR)}{\\p0}`
+      );
+      lines.push(
+        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.vsBadgeCy})\\fn${sceneEnFont}\\fs${Math.round(vsR * 0.95)}\\b1\\1c&HFFFFFF&\\fad(90,90)}VS`
+      );
+    }
+
+    // Layer 2i: Progress Meter Animated Growth Bar
+    if (layout.progressMeter) {
+      const pm = layout.progressMeter;
+      const pmReveal = Math.max(startSec, Math.min(endSec - 0.2, pm.revealAtSec));
+      const pmStartAss = formatAssTime(pmReveal);
+      const trackCx = Math.round(pm.x + pm.w / 2);
+      const trackCy = Math.round(pm.y + pm.h / 2);
+      const fillW = Math.max(pm.h, Math.round(pm.w * (pm.percent / 100)));
+
+      const statFitText =
+        pm.labelPos.fittedText ??
+        fitExplainerText(pm.labelText, pm.labelPos.maxW, pm.labelPos.fontSize, 1).text;
+      const statFmt = formatAssMultilineExplainerText(
+        statFitText,
+        sceneFont,
+        sceneEnFont,
+        pm.labelPos.fontSize,
+        titleBGR,
+        importantBGR,
+        scene.importantWords
+      );
+      lines.push(
+        `Dialogue: 4,${pmStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an4\\pos(${pm.labelPos.x},${pm.labelPos.y})\\fn${sceneFont}\\fs${pm.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(160,120)}${statFmt.assText}`
+      );
+      const pctZoom = director.autoKineticZoom
+        ? `\\fscx210\\fscy210\\fad(100,100)\\t(0,220,\\fscx92\\fscy92)\\t(220,360,\\fscx108\\fscy108)\\t(360,480,\\fscx100\\fscy100)`
+        : `\\fad(120,100)`;
+      lines.push(
+        `Dialogue: 4,${pmStartAss},${endAss},ExplainerTitle,,0,0,0,,{\\an6\\pos(${pm.percentPos.x},${pm.percentPos.y})\\fn${sceneEnFont}\\fs${pm.percentPos.fontSize}\\1c&H${importantBGR}&${safeOutlinePrefix}${pctZoom}}${pm.percent}%`
+      );
+
+      if (is3dLayout) {
+        lines.push(
+          `Dialogue: 1,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy + 5})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(140,120)}${buildRoundedBoxPath(pm.w, pm.h, pm.r)}{\\p0}`
+        );
+      }
+      lines.push(
+        `Dialogue: 2,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy})\\p1\\bord1\\1c&H${subCardBGR}&\\1a&H28&\\3c&H${borderBGR}&\\3a&H80&\\fad(140,120)}${buildRoundedBoxPath(pm.w, pm.h, pm.r)}{\\p0}`
+      );
+      lines.push(
+        `Dialogue: 3,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${pm.x},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx10\\t(0,480,\\fscx100)\\fad(80,120)}${buildRoundedBoxPath(fillW, pm.h, pm.r)}{\\p0}`
+      );
+    }
+
     // Layer 4: Visual Slot Cards & Labels
     for (let i = 0; i < layout.slots.length; i++) {
       const slotItem = layout.slots[i];
@@ -817,10 +1004,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           palette.accentColor,
           0.14
         );
+        const isDuelBattle = scene.template === 'versus_battle';
         const cardFillBGR = layout.isBeforeAfter
           ? i === 0
             ? hexToAssColor('#fb7185')
             : hexToAssColor('#2dd4bf')
+          : isDuelBattle
+          ? i === 0
+            ? hexToAssColor('#06b6d4')
+            : hexToAssColor('#f43f5e')
           : isPunchSlot
           ? hexToAssColor(punchFillHex)
           : subCardBGR;
@@ -828,11 +1020,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           ? i === 0
             ? hexToAssColor('#fb7185')
             : hexToAssColor('#2dd4bf')
+          : isDuelBattle
+          ? i === 0
+            ? hexToAssColor('#06b6d4')
+            : hexToAssColor('#f43f5e')
           : isPunchSlot
           ? accentBGR
           : borderBGR;
-        const cardBorderWidth = '1.2';
-        const cardBorderAlpha = isPunchSlot && !layout.isBeforeAfter ? '50' : '85';
+        const cardBorderWidth = isDuelBattle ? '1.8' : '1.2';
+        const cardBorderAlpha = (isPunchSlot || isDuelBattle) && !layout.isBeforeAfter ? '50' : '85';
 
         const cardScaleAnim =
           slotEnter === 'split_unfold'

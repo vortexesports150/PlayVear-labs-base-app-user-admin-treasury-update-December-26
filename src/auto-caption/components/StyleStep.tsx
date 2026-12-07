@@ -751,7 +751,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
           if (
             nextSlots.length === 1 &&
             nextTemplate !== 'stat_highlight' &&
-            nextTemplate !== 'donut_gauge'
+            nextTemplate !== 'donut_gauge' &&
+            nextTemplate !== 'quote_card' &&
+            nextTemplate !== 'progress_meter'
           ) {
             nextTemplate = 'image_showcase';
           }
@@ -5056,14 +5058,22 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                                 <option value="image_showcase">Image Showcase (Large Photo)</option>
                                 <option value="headline">Headline Hero</option>
                                 <option value="numbered_list">Numbered List</option>
+                                <option value="progressive_stepper">Progressive Stepper (1-2-3 Ladder)</option>
                                 <option value="flowchart">Flowchart Sequence</option>
-                                <option value="comparison">Comparison (VS)</option>
+                                <option value="mind_map">Mind Map (Branching Web)</option>
+                                <option value="pyramid">Pyramid (Hierarchy Levels)</option>
+                                <option value="funnel">Funnel (Pipeline Filter)</option>
+                                <option value="cycle_loop">Cycle Loop (Revolving Process)</option>
+                                <option value="versus_battle">Versus Battle (Duel VS)</option>
+                                <option value="comparison">Comparison (Side-by-Side)</option>
                                 <option value="before_after">Before / After</option>
                                 <option value="matrix_2x2">Matrix 2x2 Grid</option>
                                 <option value="hub_spoke">Hub &amp; Spoke</option>
                                 <option value="formula">Formula Equation</option>
                                 <option value="stat_highlight">Stat Bar</option>
                                 <option value="donut_gauge">Donut Gauge</option>
+                                <option value="progress_meter">Progress Meter (Growth Bar)</option>
+                                <option value="quote_card">Quote Card (Editorial Insight)</option>
                                 <option value="qa_callout">Q&amp;A Callout</option>
                                 <option value="timeline">Timeline</option>
                               </select>

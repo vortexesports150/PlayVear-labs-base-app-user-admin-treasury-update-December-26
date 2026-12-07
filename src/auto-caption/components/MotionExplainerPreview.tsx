@@ -1827,6 +1827,437 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                 );
               })()}
 
+            {/* Quote Card Decorative Giant Quotation Marks */}
+            {layout.quoteMeta && (
+              <>
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${layout.quoteMeta.openQuote.x - boxRect.x}px`,
+                    top: `${layout.quoteMeta.openQuote.y - boxRect.y}px`,
+                    transform: 'translate(-50%, -50%)',
+                    fontSize: `${layout.quoteMeta.openQuote.sizePx}px`,
+                    fontFamily: `"${sceneEnglishFont}", serif`,
+                    fontWeight: 900,
+                    color: sceneAccent,
+                    opacity: 0.38,
+                    pointerEvents: 'none',
+                    userSelect: 'none',
+                    lineHeight: 1,
+                  }}
+                >
+                  “
+                </div>
+                {layout.quoteMeta.closeQuote && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: `${layout.quoteMeta.closeQuote.x - boxRect.x}px`,
+                      top: `${layout.quoteMeta.closeQuote.y - boxRect.y}px`,
+                      transform: 'translate(-50%, -50%)',
+                      fontSize: `${layout.quoteMeta.closeQuote.sizePx}px`,
+                      fontFamily: `"${sceneEnglishFont}", serif`,
+                      fontWeight: 900,
+                      color: sceneAccent,
+                      opacity: 0.38,
+                      pointerEvents: 'none',
+                      userSelect: 'none',
+                      lineHeight: 1,
+                    }}
+                  >
+                    ”
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Progressive Stepper Vertical Track & Milestone Badges */}
+            {layout.stepperMeta && (
+              <div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${layout.stepperMeta.trackX - boxRect.x - layout.stepperMeta.thickness / 2}px`,
+                    top: `${layout.stepperMeta.trackY1 - boxRect.y}px`,
+                    width: `${layout.stepperMeta.thickness}px`,
+                    height: `${Math.max(8, layout.stepperMeta.trackY2 - layout.stepperMeta.trackY1)}px`,
+                    backgroundColor: `${sceneAccent}99`,
+                    borderRadius: '6px',
+                  }}
+                />
+                {layout.stepperMeta.steps.map((st) => {
+                  const stepSlot = layout.slots[st.slotIndex];
+                  const revealed = stepSlot ? currentTime >= stepSlot.revealAtSec - 0.08 : true;
+                  return (
+                    <div
+                      key={`step-${st.stepNumber}`}
+                      style={{
+                        position: 'absolute',
+                        left: `${st.cx - boxRect.x - st.radius}px`,
+                        top: `${st.cy - boxRect.y - st.radius}px`,
+                        width: `${st.radius * 2}px`,
+                        height: `${st.radius * 2}px`,
+                        borderRadius: '50%',
+                        backgroundColor: subCardCss,
+                        border: `2px solid ${sceneAccent}`,
+                        boxShadow: is3dLayout
+                          ? `0 4px 0 ${accentDepthHex}, 0 6px 12px rgba(0,0,0,0.35)`
+                          : `0 0 14px ${sceneAccent}40`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: `${Math.round(st.radius * 1.05)}px`,
+                        fontWeight: 900,
+                        color: importantHighlightColor,
+                        fontFamily: `"${sceneEnglishFont}", monospace`,
+                        opacity: revealed ? 1 : 0,
+                        transform: revealed ? 'scale(1)' : 'scale(0.5)',
+                        transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease',
+                        pointerEvents: 'none',
+                        zIndex: 3,
+                      }}
+                    >
+                      {st.stepNumber}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Mind Map Central Node & Branch Connectors */}
+            {layout.mindMapMeta && (
+              <>
+                <svg
+                  width={boxRect.w}
+                  height={boxRect.h}
+                  style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none', zIndex: 1 }}
+                >
+                  {layout.mindMapMeta.branches.map((br, brIdx) => (
+                    <line
+                      key={`branch-${brIdx}`}
+                      x1={br.x1 - boxRect.x}
+                      y1={br.y1 - boxRect.y}
+                      x2={br.x2 - boxRect.x}
+                      y2={br.y2 - boxRect.y}
+                      stroke={sceneAccent}
+                      strokeOpacity={0.65}
+                      strokeWidth={3}
+                      strokeLinecap="round"
+                    />
+                  ))}
+                </svg>
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${layout.mindMapMeta.centerX - boxRect.x - layout.mindMapMeta.centerW / 2}px`,
+                    top: `${layout.mindMapMeta.centerY - boxRect.y - layout.mindMapMeta.centerH / 2}px`,
+                    width: `${layout.mindMapMeta.centerW}px`,
+                    height: `${layout.mindMapMeta.centerH}px`,
+                    borderRadius: `${Math.round(layout.mindMapMeta.centerH * 0.28)}px`,
+                    backgroundColor: subCardCss,
+                    border: `2px solid ${sceneAccent}`,
+                    boxShadow: is3dLayout
+                      ? `0 6px 0 ${cardDepthHex}, 0 10px 20px rgba(0,0,0,0.38)`
+                      : `0 0 18px ${sceneAccent}35`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '8px 14px',
+                    textAlign: 'center',
+                    zIndex: 3,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: `${layout.mindMapMeta.centerTitleSpec.fontSize}px`,
+                      fontFamily: `"${sceneFont}", sans-serif`,
+                      fontWeight: 800,
+                      color: sceneTitleColor,
+                      lineHeight: 1.18,
+                    }}
+                  >
+                    <DualScriptText
+                      text={layout.mindMapMeta.centerTitleSpec.fittedText || activeScene.title}
+                      bengaliFont={sceneFont}
+                      englishFont={sceneEnglishFont}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Pyramid Hierarchy Level Badge Pills */}
+            {layout.pyramidMeta && (
+              <div>
+                {layout.pyramidMeta.tiers.map((t) => {
+                  const slotItem = layout.slots[t.slotIndex];
+                  const revealed = slotItem ? currentTime >= slotItem.revealAtSec - 0.08 : true;
+                  const bW = 34;
+                  const bH = 22;
+                  const bCx = t.x - boxRect.x + 24;
+                  const bCy = Math.round(t.y - boxRect.y + t.h / 2);
+                  return (
+                    <div
+                      key={`pyr-tier-${t.tierIndex}`}
+                      style={{
+                        position: 'absolute',
+                        left: `${bCx - bW / 2}px`,
+                        top: `${bCy - bH / 2}px`,
+                        width: `${bW}px`,
+                        height: `${bH}px`,
+                        borderRadius: '6px',
+                        backgroundColor: `${sceneAccent}25`,
+                        border: `1px solid ${sceneAccent}88`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        fontFamily: `"${sceneEnglishFont}", monospace`,
+                        color: importantHighlightColor,
+                        opacity: revealed ? 1 : 0,
+                        transform: revealed ? 'scale(1)' : 'scale(0.6)',
+                        transition: 'transform 240ms ease, opacity 200ms ease',
+                        pointerEvents: 'none',
+                        zIndex: 3,
+                      }}
+                    >
+                      L{t.levelNum}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Cycle Loop Revolving Orbit Path & Directional Arrowheads */}
+            {layout.cycleMeta && (
+              <div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${layout.cycleMeta.centerX - boxRect.x - layout.cycleMeta.radius}px`,
+                    top: `${layout.cycleMeta.centerY - boxRect.y - layout.cycleMeta.radius}px`,
+                    width: `${layout.cycleMeta.radius * 2}px`,
+                    height: `${layout.cycleMeta.radius * 2}px`,
+                    borderRadius: '50%',
+                    border: `2px dashed ${sceneAccent}66`,
+                    pointerEvents: 'none',
+                  }}
+                />
+                {layout.cycleMeta.arrows.map((arr, arrIdx) => (
+                  <div
+                    key={`cycle-arr-${arrIdx}`}
+                    style={{
+                      position: 'absolute',
+                      left: `${arr.arrowCx - boxRect.x}px`,
+                      top: `${arr.arrowCy - boxRect.y}px`,
+                      transform: `translate(-50%, -50%) rotate(${arr.angleDeg}deg)`,
+                      fontSize: '20px',
+                      color: importantHighlightColor,
+                      pointerEvents: 'none',
+                      userSelect: 'none',
+                      lineHeight: 1,
+                      zIndex: 2,
+                    }}
+                  >
+                    ➔
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Funnel Pipeline Stage Badges */}
+            {layout.funnelMeta && (
+              <div>
+                {layout.funnelMeta.stages.map((st) => {
+                  const slotItem = layout.slots[st.slotIndex];
+                  const revealed = slotItem ? currentTime >= slotItem.revealAtSec - 0.08 : true;
+                  const bW = 32;
+                  const bH = 20;
+                  const bCx = st.x - boxRect.x + 22;
+                  const bCy = Math.round(st.y - boxRect.y + st.h / 2);
+                  const stNumStr = String(st.stageIndex + 1).padStart(2, '0');
+                  return (
+                    <div
+                      key={`funnel-st-${st.stageIndex}`}
+                      style={{
+                        position: 'absolute',
+                        left: `${bCx - bW / 2}px`,
+                        top: `${bCy - bH / 2}px`,
+                        width: `${bW}px`,
+                        height: `${bH}px`,
+                        borderRadius: '5px',
+                        backgroundColor: `${sceneAccent}25`,
+                        border: `1px solid ${sceneAccent}88`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        fontFamily: `"${sceneEnglishFont}", monospace`,
+                        color: importantHighlightColor,
+                        opacity: revealed ? 1 : 0,
+                        transform: revealed ? 'scale(1)' : 'scale(0.6)',
+                        transition: 'transform 240ms ease, opacity 200ms ease',
+                        pointerEvents: 'none',
+                        zIndex: 3,
+                      }}
+                    >
+                      {stNumStr}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Versus Battle Central Glowing "VS" Badge & Divider */}
+            {layout.versusMeta && (
+              <div>
+                {layout.versusMeta.dividerX !== undefined && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: `${layout.versusMeta.dividerX - boxRect.x - 1}px`,
+                      top: `${layout.versusMeta.vsBadgeCy - boxRect.y - Math.round(boxRect.h * 0.38)}px`,
+                      width: '2px',
+                      height: `${Math.round(boxRect.h * 0.76)}px`,
+                      background: 'linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.25) 50%, transparent 100%)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                )}
+                {layout.versusMeta.dividerY !== undefined && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: `${layout.versusMeta.vsBadgeCx - boxRect.x - Math.round(boxRect.w * 0.38)}px`,
+                      top: `${layout.versusMeta.dividerY - boxRect.y - 1}px`,
+                      width: `${Math.round(boxRect.w * 0.76)}px`,
+                      height: '2px',
+                      background: 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.25) 50%, transparent 100%)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                )}
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${layout.versusMeta.vsBadgeCx - boxRect.x - layout.versusMeta.badgeRadius}px`,
+                    top: `${layout.versusMeta.vsBadgeCy - boxRect.y - layout.versusMeta.badgeRadius}px`,
+                    width: `${layout.versusMeta.badgeRadius * 2}px`,
+                    height: `${layout.versusMeta.badgeRadius * 2}px`,
+                    borderRadius: '50%',
+                    backgroundColor: subCardCss,
+                    border: `3px solid ${importantHighlightColor}`,
+                    boxShadow: is3dLayout
+                      ? `0 5px 0 ${accentDepthHex}, 0 8px 18px rgba(0,0,0,0.5), 0 0 20px ${importantHighlightColor}40`
+                      : `0 0 24px ${importantHighlightColor}55`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: `${Math.round(layout.versusMeta.badgeRadius * 0.95)}px`,
+                    fontWeight: 900,
+                    fontFamily: `"${sceneEnglishFont}", sans-serif`,
+                    color: '#ffffff',
+                    zIndex: 4,
+                    pointerEvents: 'none',
+                    textShadow: '0 2px 4px rgba(0,0,0,0.8)',
+                  }}
+                >
+                  VS
+                </div>
+              </div>
+            )}
+
+            {/* Progress Meter Growth Bar */}
+            {layout.progressMeter &&
+              (() => {
+                const pm = layout.progressMeter;
+                const visible = currentTime >= pm.revealAtSec - 0.05;
+                return (
+                  <div>
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `${pm.labelPos.x - boxRect.x}px`,
+                        top: `${pm.labelPos.y - boxRect.y}px`,
+                        width: `${pm.labelPos.maxW}px`,
+                        transform: 'translateY(-50%)',
+                        fontSize: `${pm.labelPos.fontSize}px`,
+                        fontFamily: `"${sceneFont}", sans-serif`,
+                        fontWeight: 700,
+                        color: palette.titleColor,
+                        lineHeight: 1.16,
+                      }}
+                    >
+                      <DualScriptText
+                        text={pm.labelPos.fittedText || pm.labelText}
+                        bengaliFont={sceneFont}
+                        englishFont={sceneEnglishFont}
+                      />
+                    </div>
+                    <div
+                      key={`pm-pct-${activeScene.id}-${visible ? 'on' : 'off'}`}
+                      style={{
+                        position: 'absolute',
+                        right: `${boxRect.x + boxRect.w - pm.percentPos.x}px`,
+                        top: `${pm.percentPos.y - boxRect.y}px`,
+                        transform: 'translateY(-50%)',
+                        fontSize: `${pm.percentPos.fontSize}px`,
+                        fontWeight: 900,
+                        color: importantHighlightColor,
+                        fontFamily: `"${sceneEnglishFont}", monospace`,
+                      }}
+                      className="tabular-nums"
+                    >
+                      <span
+                        className="inline-block"
+                        style={{
+                          transformOrigin: 'right center',
+                          animation:
+                            visible && director.autoKineticZoom
+                              ? 'meZoomSettle 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
+                              : undefined,
+                        }}
+                      >
+                        {pm.percent}%
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `${pm.x - boxRect.x}px`,
+                        top: `${pm.y - boxRect.y}px`,
+                        width: `${pm.w}px`,
+                        height: `${pm.h}px`,
+                        borderRadius: `${pm.r}px`,
+                        backgroundColor: subCardCss,
+                        border: `2px solid ${palette.border}66`,
+                        boxShadow: is3dLayout
+                          ? `0 5px 0 ${cardDepthHex}, 0 10px 18px rgba(0, 0, 0, 0.42), inset 0 1.5px 0 rgba(255, 255, 255, 0.22)`
+                          : undefined,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: visible ? `${pm.percent}%` : '8%',
+                          height: '100%',
+                          borderRadius: `${pm.r}px`,
+                          background: is3dLayout
+                            ? `linear-gradient(180deg, ${accentLightHex} 0%, ${palette.accentColor} 58%, ${accentDepthHex} 100%)`
+                            : palette.accentColor,
+                          boxShadow: is3dLayout
+                            ? `inset 0 2px 0 rgba(255, 255, 255, 0.45), inset 0 -3px 0 ${accentDepthHex}`
+                            : undefined,
+                          transition: 'width 480ms cubic-bezier(0.22, 1, 0.36, 1)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
             {/* Animated Connectors (Arrows, VS, Math Operators) */}
             {layout.connectors.map((conn) => {
               const revealed = currentTime >= conn.revealAtSec - 0.08;
@@ -1885,24 +2316,41 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
               );
               const isPunchSlot = Boolean(item.slot.isImportant) || labelRendered.hasImportant;
 
+              const isDuelBattle = activeScene.template === 'versus_battle';
+              const isStepperScene = activeScene.template === 'progressive_stepper';
+              const latestRevealedIdx = layout.slots.reduce((latest, s, idx) => {
+                return currentTime >= s.revealAtSec - 0.08 ? idx : latest;
+              }, -1);
+              const isStepSpotlight = isStepperScene && sIdx === latestRevealedIdx;
+              const isStepDimmed = isStepperScene && latestRevealedIdx > -1 && sIdx < latestRevealedIdx;
+
               const slotCardBg = layout.isBeforeAfter
                 ? sIdx === 0
                   ? 'rgba(244, 63, 94, 0.14)'
                   : 'rgba(45, 212, 191, 0.14)'
-                : isPunchSlot
+                : isDuelBattle
+                ? sIdx === 0
+                  ? 'rgba(6, 182, 212, 0.16)'
+                  : 'rgba(244, 63, 94, 0.16)'
+                : isPunchSlot || isStepSpotlight
                 ? `linear-gradient(135deg, ${hexToRgbaCss(palette.subCardBg, 0.45, 'rgba(255,255,255,0.09)')} 0%, ${hexToRgbaCss(sceneAccent, 0.18, `${sceneAccent}2e`)} 100%)`
                 : subCardCss;
               const slotCardBorder = layout.isBeforeAfter
                 ? sIdx === 0
                   ? 'rgba(244, 63, 94, 0.42)'
                   : 'rgba(45, 212, 191, 0.42)'
-                : isPunchSlot
+                : isDuelBattle
+                ? sIdx === 0
+                  ? 'rgba(6, 182, 212, 0.52)'
+                  : 'rgba(244, 63, 94, 0.52)'
+                : isPunchSlot || isStepSpotlight
                 ? hexToRgbaCss(sceneAccent, 0.58, `${sceneAccent}94`)
                 : hexToRgbaCss(sceneBorder, 0.28, 'rgba(255, 255, 255, 0.18)');
               const showLeftStrip =
                 !isTransparent &&
                 !layout.isBeforeAfter &&
                 !isShowcaseScene &&
+                !isDuelBattle &&
                 (item.cardRect.w >= item.cardRect.h * 1.15 || item.cardRect.h >= 84);
               const haloSize = Math.round(item.iconPos.sizePx + 20);
               const showCircularHalo = !isTransparent && !mf && !hasCustomImg && !isShowcaseScene;
@@ -1915,9 +2363,10 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                 <div
                   key={item.slot.id || sIdx}
                   style={{
-                    opacity: revealed ? 1 : 0,
+                    opacity: revealed ? (isStepDimmed ? 0.72 : 1) : 0,
                     visibility: revealed ? 'visible' : 'hidden',
                     pointerEvents: revealed ? 'auto' : 'none',
+                    transition: isStepperScene ? 'opacity 300ms ease' : undefined,
                   }}
                 >
                   {!isTransparent && !(isShowcaseScene && sIdx === 0) && (

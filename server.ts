@@ -5248,7 +5248,7 @@ RULES:
       const validCandImgs = candidateImgs as Array<{ base64: string; mimeType: string }>;
       const matchRes = await runStrictFaceMatchVerification(resolvedRefImgs, validCandImgs);
       if (!matchRes.ok) {
-        return res.status(matchRes.status).json(matchRes.body);
+        return res.status((matchRes as any).status).json((matchRes as any).body);
       }
 
       const biometricProofToken = mintBiometricProofToken(validCandImgs.length);
@@ -5385,7 +5385,7 @@ RULES:
           { base64: rawBase64Body, mimeType },
         ]);
         if (!matchResult.ok) {
-          return res.status(matchResult.status).json(matchResult.body);
+          return res.status((matchResult as any).status).json((matchResult as any).body);
         }
         const uploaded = await uploadOriginalToImgBB();
         finalImgbbUrl = uploaded.url;
@@ -5403,7 +5403,7 @@ RULES:
         }
         matchResult = await runStrictFaceMatchVerification(resolvedRefImgs, [mediumBuf]);
         if (!matchResult.ok) {
-          return res.status(matchResult.status).json(matchResult.body);
+          return res.status((matchResult as any).status).json((matchResult as any).body);
         }
         finalImgbbUrl = uploaded.url;
       }

@@ -52,7 +52,15 @@ export type MotionExplainerTemplate =
   | 'hub_spoke'
   | 'before_after'
   | 'donut_gauge'
-  | 'image_showcase';
+  | 'image_showcase'
+  | 'quote_card'
+  | 'progressive_stepper'
+  | 'mind_map'
+  | 'pyramid'
+  | 'cycle_loop'
+  | 'funnel'
+  | 'versus_battle'
+  | 'progress_meter';
 export type MotionExplainerTheme = 'glass_dark' | 'claude_cream' | 'obsidian_neon' | 'transparent';
 export type MotionExplainerEnterAnim =
   | 'kinetic_pop'

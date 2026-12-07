@@ -139,6 +139,64 @@ export interface LayoutDonutGauge {
   revealAtSec: number;
 }
 
+export interface LayoutQuoteMeta {
+  openQuote: { x: number; y: number; sizePx: number };
+  closeQuote?: { x: number; y: number; sizePx: number };
+}
+
+export interface LayoutStepperMeta {
+  trackX: number;
+  trackY1: number;
+  trackY2: number;
+  thickness: number;
+  steps: Array<{ stepNumber: number; cx: number; cy: number; radius: number; slotIndex: number }>;
+}
+
+export interface LayoutMindMapMeta {
+  centerX: number;
+  centerY: number;
+  centerW: number;
+  centerH: number;
+  centerTitleSpec: LayoutTextSpec;
+  branches: Array<{ x1: number; y1: number; x2: number; y2: number; slotIndex: number }>;
+}
+
+export interface LayoutPyramidMeta {
+  tiers: Array<{ tierIndex: number; x: number; y: number; w: number; h: number; r: number; levelNum: number; slotIndex: number }>;
+}
+
+export interface LayoutCycleMeta {
+  centerX: number;
+  centerY: number;
+  radius: number;
+  arrows: Array<{ fromCx: number; fromCy: number; toCx: number; toCy: number; arrowCx: number; arrowCy: number; angleDeg: number }>;
+}
+
+export interface LayoutFunnelMeta {
+  stages: Array<{ stageIndex: number; x: number; y: number; w: number; h: number; r: number; slotIndex: number }>;
+}
+
+export interface LayoutVersusMeta {
+  vsBadgeCx: number;
+  vsBadgeCy: number;
+  badgeRadius: number;
+  dividerX?: number;
+  dividerY?: number;
+}
+
+export interface LayoutProgressMeter {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  r: number;
+  percent: number;
+  labelText: string;
+  labelPos: LayoutTextSpec;
+  percentPos: LayoutTextSpec;
+  revealAtSec: number;
+}
+
 export interface ComputedSceneLayout {
   boxRect: BoxPixelRect;
   headerIcon?: { iconId: string; cx: number; cy: number; sizePx: number };
@@ -153,6 +211,14 @@ export interface ComputedSceneLayout {
   matrixGuides?: LayoutMatrixGuides;
   hubSpokeMeta?: LayoutHubSpokeMeta;
   donutGauge?: LayoutDonutGauge;
+  quoteMeta?: LayoutQuoteMeta;
+  stepperMeta?: LayoutStepperMeta;
+  mindMapMeta?: LayoutMindMapMeta;
+  pyramidMeta?: LayoutPyramidMeta;
+  cycleMeta?: LayoutCycleMeta;
+  funnelMeta?: LayoutFunnelMeta;
+  versusMeta?: LayoutVersusMeta;
+  progressMeter?: LayoutProgressMeter;
   isBeforeAfter?: boolean;
   qaDividerY?: number;
 }
@@ -689,6 +755,8 @@ function computeBaseMotionExplainerSceneLayout(
     slotsCount === 1 &&
     rawSlots[0]?.recommendedMediaSize === 'large' &&
     scene.template !== 'headline' &&
+    scene.template !== 'quote_card' &&
+    scene.template !== 'progress_meter' &&
     scene.template !== 'stat_highlight' &&
     scene.template !== 'donut_gauge';
 
@@ -2334,6 +2402,831 @@ function computeBaseMotionExplainerSceneLayout(
       slots: computedSlots,
       connectors,
       statBar,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6B. QUOTE CARD TEMPLATE (Editorial Golden Quote with Quote Marks & Author Pill)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'quote_card') {
+    const qMarkSize = clamp(Math.round(44 * scaleUnit), 46, 88);
+    const quoteMeta: LayoutQuoteMeta = {
+      openQuote: {
+        x: innerX + Math.round(18 * scaleUnit),
+        y: bodyY + Math.round(qMarkSize * 0.44),
+        sizePx: qMarkSize,
+      },
+      closeQuote: {
+        x: innerX + innerW - Math.round(18 * scaleUnit) - qMarkSize,
+        y: y + h - padY - Math.round(qMarkSize * 0.6),
+        sizePx: Math.round(qMarkSize * 0.8),
+      },
+    };
+
+    const hasAuthorSlot = rawSlots.length > 0;
+    const authorCardH = hasAuthorSlot ? clamp(Math.round(42 * scaleUnit), 46, 86) : 0;
+    const authorCardW = hasAuthorSlot ? clamp(Math.round(innerW * 0.68), 180, 440) : 0;
+
+    if (hasAuthorSlot) {
+      const aSlot = rawSlots[0];
+      const cxCard = innerX + Math.round((innerW - authorCardW) / 2);
+      const ry = y + h - padY - authorCardH - Math.max(10, Math.round(6 * scaleUnit));
+      const isLarge = slotWantsLargeMedia(aSlot);
+      const iconSize = clamp(Math.round(authorCardH * 0.66), 28, 64);
+      const snappedMedia = isLarge
+        ? fitToStandardAiMediaSize(Math.round(authorCardW * 0.36), authorCardH - 14, true)
+        : { w: iconSize, h: iconSize };
+      const iconCx = cxCard + Math.round(snappedMedia.w * 0.54) + 12;
+      const iconCy = Math.round(ry + authorCardH / 2);
+      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(14, Math.round(8 * scaleUnit));
+
+      computedSlots.push({
+        slotIndex: 0,
+        slot: aSlot,
+        cardRect: {
+          x: cxCard,
+          y: ry,
+          w: authorCardW,
+          h: authorCardH,
+          r: clamp(Math.round(authorCardH * 0.28), 16, 32),
+        },
+        iconPos: { cx: iconCx, cy: iconCy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+        iconId: sanitizeExplainerIconId(aSlot.iconId || 'sparkle_stars'),
+        mediaFrame: buildStandardSlotMediaFrame(aSlot, iconCx, iconCy, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        labelPos: finalizeTextSpec(
+          {
+            x: textX,
+            y: iconCy,
+            maxW: Math.max(90, cxCard + authorCardW - textX - 16),
+            fontSize: clamp(Math.round(20 * scaleUnit * slotScale(aSlot)), 18, 56),
+            align: 'left',
+          },
+          aSlot.label,
+          1,
+          authorCardH - 12
+        ),
+        revealAtSec: Number(aSlot.revealAtSec ?? sceneStart + 0.4),
+      });
+    }
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      quoteMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6C. PROGRESSIVE STEPPER TEMPLATE (1->2->3 Sequential Spotlight Ladder)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'progressive_stepper') {
+    const stepCount = clamp(rawSlots.length, 2, 5);
+    const gapY = Math.max(10, Math.round(7 * scaleUnit));
+    const stepH = Math.max(46, Math.floor((bodyH - gapY * (stepCount - 1)) / stepCount));
+    const badgeR = clamp(Math.round(stepH * 0.28), 16, 28);
+    const trackX = innerX + badgeR + Math.max(6, Math.round(4 * scaleUnit));
+    const cardX = trackX + badgeR + Math.max(14, Math.round(8 * scaleUnit));
+    const cardW = Math.max(120, innerX + innerW - cardX);
+
+    const stepperMeta: LayoutStepperMeta = {
+      trackX,
+      trackY1: bodyY + Math.round(stepH / 2),
+      trackY2: bodyY + (stepCount - 1) * (stepH + gapY) + Math.round(stepH / 2),
+      thickness: clamp(Math.round(3.5 * scaleUnit), 3, 6),
+      steps: [],
+    };
+
+    rawSlots.slice(0, stepCount).forEach((slot, idx) => {
+      const ry = bodyY + idx * (stepH + gapY);
+      const cyCard = Math.round(ry + stepH / 2);
+      const isLarge = slotWantsLargeMedia(slot);
+      const iconSize = clamp(Math.round(stepH * 0.58), 24, 76);
+      const snappedMedia = isLarge
+        ? fitToStandardAiMediaSize(Math.round(cardW * 0.32), stepH - 14, true)
+        : { w: iconSize, h: iconSize };
+      const iconCx = cardX + Math.round(snappedMedia.w * 0.54) + 12;
+      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+      const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
+
+      stepperMeta.steps.push({
+        stepNumber: idx + 1,
+        cx: trackX,
+        cy: cyCard,
+        radius: badgeR,
+        slotIndex: idx,
+      });
+
+      computedSlots.push({
+        slotIndex: idx,
+        slot,
+        cardRect: {
+          x: cardX,
+          y: ry,
+          w: cardW,
+          h: stepH,
+          r: clamp(Math.round(stepH * 0.2), 14, 28),
+        },
+        iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+        iconId: sanitizeExplainerIconId(slot.iconId || 'badge_check'),
+        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        labelPos: finalizeTextSpec(
+          {
+            x: textX,
+            y: hasSub ? Math.round(ry + stepH * 0.35) : cyCard,
+            maxW: Math.max(90, cardX + cardW - textX - 14),
+            fontSize: clamp(Math.round(Math.min(stepH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+            align: 'left',
+          },
+          slot.label,
+          hasSub ? 1 : 2,
+          stepH - 10
+        ),
+        sublabelPos: hasSub
+          ? finalizeTextSpec(
+              {
+                x: textX,
+                y: Math.round(ry + stepH * 0.74),
+                maxW: Math.max(90, cardX + cardW - textX - 14),
+                fontSize: clamp(Math.round(Math.min(stepH * 0.22, 14 * scaleUnit)), 14, 38),
+                align: 'left',
+              },
+              slot.sublabel!,
+              1,
+              Math.round(stepH * 0.28)
+            )
+          : undefined,
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.45),
+      });
+    });
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      stepperMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6D. MIND MAP TEMPLATE (Central Concept with Radiating Branch Nodes)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'mind_map') {
+    const branchCount = clamp(rawSlots.length, 2, 4);
+    const centerX = Math.round(innerX + innerW / 2);
+    const centerY = Math.round(bodyY + bodyH * 0.48);
+    const centerW = clamp(Math.round(innerW * 0.36), 140, 360);
+    const centerH = clamp(Math.round(bodyH * 0.22), 54, 130);
+
+    const centerTitleSpec = finalizeTextSpec(
+      {
+        x: centerX,
+        y: centerY,
+        maxW: Math.round(centerW * 0.86),
+        fontSize: clamp(Math.round(Math.min(centerH * 0.34, 22 * scaleUnit)), 18, 64),
+        align: 'center',
+      },
+      scene.title,
+      2,
+      centerH - 12
+    );
+
+    const mindMapMeta: LayoutMindMapMeta = {
+      centerX,
+      centerY,
+      centerW,
+      centerH,
+      centerTitleSpec,
+      branches: [],
+    };
+
+    const nodeW = clamp(Math.round(innerW * 0.42), 120, 320);
+    const nodeH = clamp(Math.round(bodyH * 0.22), 48, 110);
+
+    const nodeCenters: Array<{ cx: number; cy: number }> = [];
+    if (branchCount === 2) {
+      nodeCenters.push(
+        { cx: Math.round(innerX + nodeW / 2 + 10), cy: centerY },
+        { cx: Math.round(innerX + innerW - nodeW / 2 - 10), cy: centerY }
+      );
+    } else if (branchCount === 3) {
+      nodeCenters.push(
+        { cx: centerX, cy: Math.round(bodyY + nodeH / 2 + 8) },
+        { cx: Math.round(innerX + nodeW / 2 + 10), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) },
+        { cx: Math.round(innerX + innerW - nodeW / 2 - 10), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) }
+      );
+    } else {
+      // 4 quadrants
+      nodeCenters.push(
+        { cx: Math.round(innerX + nodeW / 2 + 8), cy: Math.round(bodyY + nodeH / 2 + 8) },
+        { cx: Math.round(innerX + innerW - nodeW / 2 - 8), cy: Math.round(bodyY + nodeH / 2 + 8) },
+        { cx: Math.round(innerX + nodeW / 2 + 8), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) },
+        { cx: Math.round(innerX + innerW - nodeW / 2 - 8), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) }
+      );
+    }
+
+    rawSlots.slice(0, branchCount).forEach((slot, idx) => {
+      const { cx, cy } = nodeCenters[idx];
+      const rx = Math.round(cx - nodeW / 2);
+      const ry = Math.round(cy - nodeH / 2);
+      const iconSize = clamp(Math.round(nodeH * 0.54), 24, 70);
+      const isLarge = slotWantsLargeMedia(slot);
+      const snappedMedia = isLarge
+        ? fitToStandardAiMediaSize(Math.round(nodeW * 0.36), nodeH - 12, true)
+        : { w: iconSize, h: iconSize };
+      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 10;
+      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(10, Math.round(6 * scaleUnit));
+
+      mindMapMeta.branches.push({
+        x1: centerX,
+        y1: centerY,
+        x2: cx,
+        y2: cy,
+        slotIndex: idx,
+      });
+
+      computedSlots.push({
+        slotIndex: idx,
+        slot,
+        cardRect: {
+          x: rx,
+          y: ry,
+          w: nodeW,
+          h: nodeH,
+          r: clamp(Math.round(nodeH * 0.2), 12, 26),
+        },
+        iconPos: { cx: iconCx, cy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+        iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
+        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cy, snappedMedia.w + 8, snappedMedia.h + 8, isLarge),
+        labelPos: finalizeTextSpec(
+          {
+            x: textX,
+            y: cy,
+            maxW: Math.max(70, rx + nodeW - textX - 12),
+            fontSize: clamp(Math.round(Math.min(nodeH * 0.34, 19 * scaleUnit) * slotScale(slot)), 16, 60),
+            align: 'left',
+          },
+          slot.label,
+          2,
+          nodeH - 10
+        ),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
+      });
+    });
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      mindMapMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6E. PYRAMID TEMPLATE (3-4 Tier Hierarchy from Peak to Base)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'pyramid') {
+    const tierCount = clamp(rawSlots.length, 2, 4);
+    const gapY = Math.max(10, Math.round(7 * scaleUnit));
+    const tierH = Math.max(48, Math.floor((bodyH - gapY * (tierCount - 1)) / tierCount));
+
+    const widthFractions =
+      tierCount === 2
+        ? [0.66, 0.98]
+        : tierCount === 3
+        ? [0.52, 0.76, 0.98]
+        : [0.46, 0.64, 0.82, 0.98];
+
+    const pyramidMeta: LayoutPyramidMeta = { tiers: [] };
+
+    rawSlots.slice(0, tierCount).forEach((slot, idx) => {
+      const frac = widthFractions[idx];
+      const tierW = Math.round(innerW * frac);
+      const rx = innerX + Math.round((innerW - tierW) / 2);
+      const ry = bodyY + idx * (tierH + gapY);
+      const cyCard = Math.round(ry + tierH / 2);
+      const levelNum = tierCount - idx; // Top is highest level (e.g. 3, 2, 1)
+
+      const isLarge = slotWantsLargeMedia(slot);
+      const iconSize = clamp(Math.round(tierH * 0.58), 24, 76);
+      const snappedMedia = isLarge
+        ? fitToStandardAiMediaSize(Math.round(tierW * 0.32), tierH - 14, true)
+        : { w: iconSize, h: iconSize };
+      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 14;
+      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+      const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
+
+      pyramidMeta.tiers.push({
+        tierIndex: idx,
+        x: rx,
+        y: ry,
+        w: tierW,
+        h: tierH,
+        r: clamp(Math.round(tierH * 0.2), 12, 26),
+        levelNum,
+        slotIndex: idx,
+      });
+
+      computedSlots.push({
+        slotIndex: idx,
+        slot,
+        cardRect: {
+          x: rx,
+          y: ry,
+          w: tierW,
+          h: tierH,
+          r: clamp(Math.round(tierH * 0.2), 12, 26),
+        },
+        iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+        iconId: sanitizeExplainerIconId(slot.iconId || 'badge_crown'),
+        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        labelPos: finalizeTextSpec(
+          {
+            x: textX,
+            y: hasSub ? Math.round(ry + tierH * 0.35) : cyCard,
+            maxW: Math.max(80, rx + tierW - textX - 16),
+            fontSize: clamp(Math.round(Math.min(tierH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+            align: 'left',
+          },
+          slot.label,
+          hasSub ? 1 : 2,
+          tierH - 10
+        ),
+        sublabelPos: hasSub
+          ? finalizeTextSpec(
+              {
+                x: textX,
+                y: Math.round(ry + tierH * 0.74),
+                maxW: Math.max(80, rx + tierW - textX - 16),
+                fontSize: clamp(Math.round(Math.min(tierH * 0.22, 14 * scaleUnit)), 14, 38),
+                align: 'left',
+              },
+              slot.sublabel!,
+              1,
+              Math.round(tierH * 0.28)
+            )
+          : undefined,
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
+      });
+    });
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      pyramidMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6F. CYCLE LOOP TEMPLATE (Circular Revolving Process with Orbit Arrows)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'cycle_loop') {
+    const cycleCount = clamp(rawSlots.length, 3, 4);
+    const centerX = Math.round(innerX + innerW / 2);
+    const centerY = Math.round(bodyY + bodyH / 2);
+    const orbitR = clamp(Math.round(Math.min(innerW, bodyH) * 0.35), 80, 360);
+    const nodeW = clamp(Math.round(innerW * 0.38), 110, 300);
+    const nodeH = clamp(Math.round(bodyH * 0.22), 48, 106);
+
+    const anglesDeg =
+      cycleCount === 3 ? [-90, 30, 150] : [-90, 0, 90, 180];
+
+    const cycleMeta: LayoutCycleMeta = {
+      centerX,
+      centerY,
+      radius: orbitR,
+      arrows: [],
+    };
+
+    const nodePositions: Array<{ cx: number; cy: number }> = anglesDeg.map((deg) => {
+      const rad = (deg * Math.PI) / 180;
+      return {
+        cx: Math.round(centerX + orbitR * Math.cos(rad)),
+        cy: Math.round(centerY + orbitR * Math.sin(rad)),
+      };
+    });
+
+    for (let i = 0; i < cycleCount; i++) {
+      const nextIdx = (i + 1) % cycleCount;
+      const from = nodePositions[i];
+      const to = nodePositions[nextIdx];
+      const midAngleDeg = (anglesDeg[i] + (anglesDeg[nextIdx] < anglesDeg[i] ? anglesDeg[nextIdx] + 360 : anglesDeg[nextIdx])) / 2;
+      const midRad = (midAngleDeg * Math.PI) / 180;
+      const arrowCx = Math.round(centerX + orbitR * Math.cos(midRad));
+      const arrowCy = Math.round(centerY + orbitR * Math.sin(midRad));
+      cycleMeta.arrows.push({
+        fromCx: from.cx,
+        fromCy: from.cy,
+        toCx: to.cx,
+        toCy: to.cy,
+        arrowCx,
+        arrowCy,
+        angleDeg: midAngleDeg + 90,
+      });
+    }
+
+    rawSlots.slice(0, cycleCount).forEach((slot, idx) => {
+      const { cx, cy } = nodePositions[idx];
+      const rx = Math.round(cx - nodeW / 2);
+      const ry = Math.round(cy - nodeH / 2);
+      const iconSize = clamp(Math.round(nodeH * 0.54), 22, 68);
+      const isLarge = slotWantsLargeMedia(slot);
+      const snappedMedia = isLarge
+        ? fitToStandardAiMediaSize(Math.round(nodeW * 0.34), nodeH - 12, true)
+        : { w: iconSize, h: iconSize };
+      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 10;
+      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(10, Math.round(6 * scaleUnit));
+
+      computedSlots.push({
+        slotIndex: idx,
+        slot,
+        cardRect: {
+          x: rx,
+          y: ry,
+          w: nodeW,
+          h: nodeH,
+          r: clamp(Math.round(nodeH * 0.22), 12, 24),
+        },
+        iconPos: { cx: iconCx, cy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+        iconId: sanitizeExplainerIconId(slot.iconId || 'arrow_circle'),
+        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cy, snappedMedia.w + 8, snappedMedia.h + 8, isLarge),
+        labelPos: finalizeTextSpec(
+          {
+            x: textX,
+            y: cy,
+            maxW: Math.max(70, rx + nodeW - textX - 12),
+            fontSize: clamp(Math.round(Math.min(nodeH * 0.34, 18 * scaleUnit) * slotScale(slot)), 16, 56),
+            align: 'left',
+          },
+          slot.label,
+          2,
+          nodeH - 10
+        ),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
+      });
+    });
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      cycleMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6G. FUNNEL TEMPLATE (Tapered Pipeline from Broad Inputs to Core Target)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'funnel') {
+    const stageCount = clamp(rawSlots.length, 2, 4);
+    const gapY = Math.max(10, Math.round(7 * scaleUnit));
+    const stageH = Math.max(48, Math.floor((bodyH - gapY * (stageCount - 1)) / stageCount));
+
+    const widthFractions =
+      stageCount === 2
+        ? [0.98, 0.66]
+        : stageCount === 3
+        ? [0.98, 0.76, 0.52]
+        : [0.98, 0.80, 0.62, 0.44];
+
+    const funnelMeta: LayoutFunnelMeta = { stages: [] };
+
+    rawSlots.slice(0, stageCount).forEach((slot, idx) => {
+      const frac = widthFractions[idx];
+      const stageW = Math.round(innerW * frac);
+      const rx = innerX + Math.round((innerW - stageW) / 2);
+      const ry = bodyY + idx * (stageH + gapY);
+      const cyCard = Math.round(ry + stageH / 2);
+
+      const isLarge = slotWantsLargeMedia(slot);
+      const iconSize = clamp(Math.round(stageH * 0.58), 24, 76);
+      const snappedMedia = isLarge
+        ? fitToStandardAiMediaSize(Math.round(stageW * 0.32), stageH - 14, true)
+        : { w: iconSize, h: iconSize };
+      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 14;
+      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+      const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
+
+      funnelMeta.stages.push({
+        stageIndex: idx,
+        x: rx,
+        y: ry,
+        w: stageW,
+        h: stageH,
+        r: clamp(Math.round(stageH * 0.2), 12, 26),
+        slotIndex: idx,
+      });
+
+      computedSlots.push({
+        slotIndex: idx,
+        slot,
+        cardRect: {
+          x: rx,
+          y: ry,
+          w: stageW,
+          h: stageH,
+          r: clamp(Math.round(stageH * 0.2), 12, 26),
+        },
+        iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+        iconId: sanitizeExplainerIconId(slot.iconId || 'filter_funnel'),
+        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        labelPos: finalizeTextSpec(
+          {
+            x: textX,
+            y: hasSub ? Math.round(ry + stageH * 0.35) : cyCard,
+            maxW: Math.max(80, rx + stageW - textX - 16),
+            fontSize: clamp(Math.round(Math.min(stageH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+            align: 'left',
+          },
+          slot.label,
+          hasSub ? 1 : 2,
+          stageH - 10
+        ),
+        sublabelPos: hasSub
+          ? finalizeTextSpec(
+              {
+                x: textX,
+                y: Math.round(ry + stageH * 0.74),
+                maxW: Math.max(80, rx + stageW - textX - 16),
+                fontSize: clamp(Math.round(Math.min(stageH * 0.22, 14 * scaleUnit)), 14, 38),
+                align: 'left',
+              },
+              slot.sublabel!,
+              1,
+              Math.round(stageH * 0.28)
+            )
+          : undefined,
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
+      });
+    });
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      funnelMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6H. VERSUS BATTLE TEMPLATE (Dynamic Duel Split with Central Glowing VS Badge)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'versus_battle') {
+    const vsSlots = rawSlots.slice(0, 2);
+    const vsBadgeRadius = clamp(Math.round(26 * scaleUnit), 28, 56);
+    const vsBadgeCx = Math.round(innerX + innerW / 2);
+    const vsBadgeCy = Math.round(bodyY + bodyH / 2);
+
+    const isStackedVs = isNarrowBox || innerW < 380;
+    const versusMeta: LayoutVersusMeta = {
+      vsBadgeCx,
+      vsBadgeCy,
+      badgeRadius: vsBadgeRadius,
+      dividerX: isStackedVs ? undefined : vsBadgeCx,
+      dividerY: isStackedVs ? vsBadgeCy : undefined,
+    };
+
+    if (!isStackedVs) {
+      const gapW = Math.max(32, Math.round(vsBadgeRadius * 2 + 18));
+      const colW = Math.max(120, Math.floor((innerW - gapW) / 2));
+      const colH = bodyH;
+
+      vsSlots.forEach((slot, idx) => {
+        const cxCard = idx === 0 ? innerX : innerX + colW + gapW;
+        const centerColX = Math.round(cxCard + colW / 2);
+        const isLarge = slotWantsLargeMedia(slot);
+        const iconSize = clamp(Math.round(Math.min(colW * 0.44, colH * 0.34)), 40, 160);
+        const snappedMedia = isLarge
+          ? fitToStandardAiMediaSize(Math.round(colW * 0.72), Math.round(colH * 0.48), true)
+          : { w: iconSize, h: iconSize };
+        const iconCy = Math.round(bodyY + colH * 0.32);
+        const textY = Math.round(bodyY + colH * 0.72);
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect: {
+            x: cxCard,
+            y: bodyY,
+            w: colW,
+            h: colH,
+            r: clamp(Math.round(colW * 0.1), 16, 32),
+          },
+          iconPos: { cx: centerColX, cy: iconCy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+          iconId: sanitizeExplainerIconId(slot.iconId || (idx === 0 ? 'swords_crossed' : 'shield_glow')),
+          mediaFrame: buildStandardSlotMediaFrame(slot, centerColX, iconCy, snappedMedia.w + 12, snappedMedia.h + 12, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: centerColX,
+              y: textY,
+              maxW: Math.max(80, colW - 20),
+              fontSize: clamp(Math.round(Math.min(colW * 0.18, 22 * scaleUnit) * slotScale(slot)), 20, 72),
+              align: 'center',
+            },
+            slot.label,
+            2,
+            Math.round(colH * 0.34)
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.45),
+        });
+      });
+    } else {
+      const gapY = Math.max(28, Math.round(vsBadgeRadius * 2 + 14));
+      const rowH = Math.max(48, Math.floor((bodyH - gapY) / 2));
+
+      vsSlots.forEach((slot, idx) => {
+        const ry = idx === 0 ? bodyY : bodyY + rowH + gapY;
+        const cyCard = Math.round(ry + rowH / 2);
+        const isLarge = slotWantsLargeMedia(slot);
+        const iconSize = clamp(Math.round(rowH * 0.58), 28, 76);
+        const snappedMedia = isLarge
+          ? fitToStandardAiMediaSize(Math.round(innerW * 0.38), rowH - 14, true)
+          : { w: iconSize, h: iconSize };
+        const iconCx = innerX + Math.round(snappedMedia.w * 0.54) + 12;
+        const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect: {
+            x: innerX,
+            y: ry,
+            w: innerW,
+            h: rowH,
+            r: clamp(Math.round(rowH * 0.2), 14, 28),
+          },
+          iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
+          iconId: sanitizeExplainerIconId(slot.iconId || (idx === 0 ? 'swords_crossed' : 'shield_glow')),
+          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: textX,
+              y: cyCard,
+              maxW: Math.max(90, innerX + innerW - textX - 16),
+              fontSize: clamp(Math.round(Math.min(rowH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+              align: 'left',
+            },
+            slot.label,
+            2,
+            rowH - 12
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.45),
+        });
+      });
+    }
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      versusMeta,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6I. PROGRESS METER TEMPLATE (Target Progress Bar & Growth Scale)
+  // ---------------------------------------------------------------------------
+  if (scene.template === 'progress_meter') {
+    const pct = clamp(Number(scene.statPercent ?? 82), 5, 100);
+    const barH = clamp(Math.round(28 * scaleUnit), 32, 70);
+    const statHeaderH = clamp(Math.round(42 * scaleUnit), 54, 126);
+    const barY = bodyY + statHeaderH;
+    const pctFont = clamp(Math.round(38 * scaleUnit), 38, 128);
+    const rawStatLabelFont = clamp(Math.round(24 * scaleUnit), 26, 78);
+
+    const metricLblText = scene.statLabel || rawSlots[0]?.label || scene.title;
+    const statLabelPos = finalizeTextSpec(
+      {
+        x: innerX,
+        y: bodyY + Math.round(statHeaderH * 0.54),
+        maxW: Math.round(innerW * 0.66),
+        fontSize: rawStatLabelFont,
+        align: 'left',
+      },
+      metricLblText,
+      1,
+      statHeaderH
+    );
+
+    const progressMeter: LayoutProgressMeter = {
+      x: innerX,
+      y: barY,
+      w: innerW,
+      h: barH,
+      r: Math.round(barH / 2),
+      percent: pct,
+      labelText: metricLblText,
+      labelPos: statLabelPos,
+      percentPos: {
+        x: innerX + innerW,
+        y: bodyY + Math.round(statHeaderH * 0.5),
+        maxW: Math.round(innerW * 0.32),
+        fontSize: pctFont,
+        align: 'right',
+        fittedText: `${pct}%`,
+        fittedLines: [`${pct}%`],
+      },
+      revealAtSec: sceneStart + 0.18,
+    };
+
+    const subSlots = rawSlots.slice(0, 2);
+    const remTop = barY + barH + Math.max(16, Math.round(10 * scaleUnit));
+    const availRemH = y + h - padY - remTop;
+    if (subSlots.length > 0 && !isCompactBox && availRemH >= 60) {
+      const remH = availRemH;
+      const gapW = Math.max(14, Math.round(6 * scaleUnit));
+      const chipW = Math.floor((innerW - gapW * (subSlots.length - 1)) / subSlots.length);
+      const maxChipIcon = Math.max(32, remH - 22);
+      const chipIconSize = clamp(
+        Math.round(Math.min(maxChipIcon, 112 * scaleUnit, chipW * 0.38)),
+        Math.min(40, maxChipIcon),
+        Math.min(340, maxChipIcon)
+      );
+      const rawChipFont = clamp(
+        Math.round(Math.min(remH * 0.36, 20 * scaleUnit)),
+        20,
+        64
+      );
+
+      subSlots.forEach((slot, idx) => {
+        const cxCard = innerX + idx * (chipW + gapW);
+        const isLarge = slotWantsLargeMedia(slot);
+        const snappedStat = isLarge
+          ? fitToStandardAiMediaSize(Math.round(chipW * 0.44), Math.max(chipIconSize, remH - 18), true)
+          : { w: chipIconSize, h: chipIconSize };
+        const mediaW = snappedStat.w;
+        const mediaH = snappedStat.h;
+        const iconCx = cxCard + Math.round(mediaW * 0.54) + 10;
+        const cyCard = Math.round(remTop + remH / 2);
+        const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(16, Math.round(9 * scaleUnit));
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect: {
+            x: cxCard,
+            y: remTop,
+            w: chipW,
+            h: remH,
+            r: clamp(Math.round(remH * 0.2), 16, 32),
+          },
+          iconPos: { cx: iconCx, cy: cyCard, sizePx: chipIconSize, widthPx: mediaW, heightPx: mediaH },
+          iconId: sanitizeExplainerIconId(slot.iconId || 'chart_growth'),
+          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, mediaW + 12, mediaH + 12, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: textX,
+              y: cyCard,
+              maxW: Math.max(90, cxCard + chipW - textX - 14),
+              fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 20, 70),
+              align: 'left',
+            },
+            slot.label,
+            2,
+            Math.max(24, remH - 12)
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.45),
+        });
+      });
+    }
+
+    return {
+      boxRect,
+      titleSpec,
+      subtitleSpec,
+      dividerY,
+      accentBarRect,
+      slots: computedSlots,
+      connectors,
+      progressMeter,
     };
   }
 
@@ -4179,6 +5072,10 @@ export function inferContextualLayout3d(scene: {
   if (
     tpl === 'stat_highlight' ||
     tpl === 'donut_gauge' ||
+    tpl === 'progress_meter' ||
+    tpl === 'versus_battle' ||
+    tpl === 'pyramid' ||
+    tpl === 'quote_card' ||
     tpl === 'image_showcase' ||
     tpl === 'hub_spoke' ||
     tpl === 'before_after' ||
@@ -4189,7 +5086,8 @@ export function inferContextualLayout3d(scene: {
   }
   const slotCount = Array.isArray(scene.slots) ? scene.slots.length : 0;
   if (tpl === 'formula') return slotCount <= 3;
-  if (tpl === 'flowchart' || tpl === 'matrix_2x2') return slotCount <= 4;
+  if (tpl === 'progressive_stepper' || tpl === 'funnel' || tpl === 'cycle_loop') return slotCount <= 4;
+  if (tpl === 'flowchart' || tpl === 'matrix_2x2' || tpl === 'mind_map') return slotCount <= 4;
   return slotCount <= 3 && Boolean(scene.slots?.some((s) => s.isImportant || s.recommendedMediaSize === 'large'));
 }
 

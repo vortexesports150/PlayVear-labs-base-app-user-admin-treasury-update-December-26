@@ -665,7 +665,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       }
 
       const snapshot = await getDocs(q);
-      const results = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as PaymentRequest));
+      const results = snapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as PaymentRequest));
       setPaymentRequests(results);
       setLastPaymentDoc(snapshot.docs[snapshot.docs.length - 1]);
       setHasMorePayments(snapshot.docs.length === 20);

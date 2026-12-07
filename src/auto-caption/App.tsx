@@ -994,7 +994,9 @@ export default function App({
                 item.isLarge &&
                 nextSlots.length === 1 &&
                 nextTemplate !== 'stat_highlight' &&
-                nextTemplate !== 'donut_gauge'
+                nextTemplate !== 'donut_gauge' &&
+                nextTemplate !== 'quote_card' &&
+                nextTemplate !== 'progress_meter'
               ) {
                 nextTemplate = 'image_showcase';
               }
