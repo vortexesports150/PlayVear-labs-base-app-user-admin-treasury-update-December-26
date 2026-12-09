@@ -28,8 +28,17 @@ import {
   R2UploadScope,
 } from './server/r2Storage';
 
-dotenv.config();
+const cleanSecretKey = (raw?: string): string =>
+  (raw || '').trim().replace(/^["']|["']$/g, '').trim();
 
+const isPlaceholderKey = (k: string): boolean =>
+  !k || /^(MY_|YOUR_|REPLACE_|ENTER_|PLACEHOLDER)/i.test(k);
+
+function getOpenRouterKeyPool(): string[] {
+  const clean = cleanSecretKey(process.env.OPENROUTER_API_KEY);
+  if (isPlaceholderKey(clean)) return [];
+  return [clean];
+}
 let aiClient: GoogleGenAI | null = null;
 let decisionsAiClient: GoogleGenAI | null = null;
 
@@ -2014,7 +2023,7 @@ async function startServer() {
     try {
       const access = await verifyAccessWithPolicy(req, res, 'free_voice');
       if (!access) return;
-      const { text, character, voiceName } = req.body;
+      const { text, character, voiceName, useCredits } = req.body;
 
       if (!text || typeof text !== 'string' || !text.trim()) {
         return res.status(400).json({ error: 'Please provide script text.' });
@@ -2022,12 +2031,6 @@ async function startServer() {
 
       const todayStr = new Date().toISOString().split('T')[0];
       usageLockKey = `${access.uid}_${todayStr}`;
-      if (v2DailyInFlight.has(usageLockKey)) {
-        return res.status(429).json({
-          error: 'Daily generation limit reached. Model V2 allows 1 voice generation per day.',
-          errorCode: 'V2_DAILY_LIMIT_REACHED',
-        });
-      }
 
       const authToken = req.headers.authorization?.slice(7).trim() || '';
       const userDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -2062,14 +2065,14 @@ async function startServer() {
         Number.isFinite(firestoreCount) ? firestoreCount : 0,
         v2DailyUsageCache.get(usageLockKey) || 0
       );
-      if (effectiveV2Used >= MAX_V2_DAILY_LIMIT) {
+      const isFreeTier = effectiveV2Used < MAX_V2_DAILY_LIMIT && !useCredits;
+
+      if (isFreeTier && v2DailyInFlight.has(usageLockKey)) {
         return res.status(429).json({
-          error: 'Daily generation limit reached. Model V2 allows 1 voice generation per day.',
-          errorCode: 'V2_DAILY_LIMIT_REACHED',
+          error: 'Free voice generation is already in progress. Please wait a moment.',
+          errorCode: 'V2_IN_FLIGHT',
         });
       }
-      v2DailyInFlight.add(usageLockKey);
-      lockAcquired = true;
 
       let charId: ValidCharId = 'news_anchor';
       if (character && VALID_CHARACTERS.includes(character as ValidCharId)) {
@@ -2078,128 +2081,60 @@ async function startServer() {
 
       const profile = CATEGORY_PROFILES[charId] || CATEGORY_PROFILES.news_anchor;
       const scriptText = convertNumbersAndDatesToBanglaWords(text.trim());
+      if (isFreeTier && scriptText.length > 400) {
+        return res.status(400).json({
+          error: 'Free daily voice is limited to 30 seconds (400 characters). Shorten text for free, or generate after the free limit using credits.',
+          errorCode: 'V2_FREE_LENGTH_EXCEEDED',
+        });
+      }
       const formattedScript = profile.formatTranscript(scriptText);
 
-      const ai = hasValidGeminiKey() ? getAi() : null;
+      if (isFreeTier) {
+        v2DailyInFlight.add(usageLockKey);
+        lockAcquired = true;
+      }
+
+      const openrouterKeys = getOpenRouterKeyPool();
+      if (openrouterKeys.length === 0) {
+        return res.status(500).json({ error: 'OPENROUTER_API_KEY is not configured on the server.' });
+      }
+
       let rawBuffer: Buffer | null = null;
-      let mimeType = 'audio/pcm;rate=24000';
-      let generationSource = 'gemini';
+      let mimeType = 'audio/wav';
+      let generationSource = 'openrouter-gemini-3.8-flash-lite-tts';
 
-      const styleInstruction = voiceName
-        ? `Voice Persona: "${voiceName}". Output Category: "${profile.label}". ${profile.style}`
-        : profile.style;
+      const orKey = openrouterKeys[0];
+      const ttsPayload = {
+        model: 'google/gemini-3.8-flash-lite-tts',
+        input: formattedScript,
+        voice: profile.voiceName || 'Fenrir',
+        response_format: 'wav',
+      };
 
-      // Tier 1: Try gemini-3.8-flash-lite-tts (Official standard for general TTS tasks)
-      if (ai) {
-        try {
-          console.log(`[TTS] Attempting Tier 1 (gemini-3.8-flash-lite-tts) for ${charId} (${profile.label})...`);
-          const response = await ai.models.generateContent({
-            model: 'gemini-3.8-flash-lite-tts',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: formattedScript,
-                    speechMetadata: {
-                      style: styleInstruction,
-                    },
-                  },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: [Modality.AUDIO],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: profile.voiceName },
-                },
-              },
-            },
-          });
+      console.log(`[OpenRouter TTS] Calling google/gemini-3.8-flash-lite-tts via /api/v1/audio/speech for ${charId} (${profile.label}, voice=${ttsPayload.voice}, paid=${!isFreeTier})...`);
+      const orResp = await fetch('https://openrouter.ai/api/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${orKey}`,
+          'HTTP-Referer': process.env.APP_URL || 'https://playvear.app',
+          'X-Title': 'PlayVear Labs Voice Generator',
+        },
+        body: JSON.stringify(ttsPayload),
+        signal: AbortSignal.timeout(45000),
+      });
 
-          const audioPart = response.candidates?.[0]?.content?.parts?.find((p: any) => Boolean(p?.inlineData?.data));
-          if (audioPart?.inlineData?.data) {
-            rawBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
-            mimeType = audioPart.inlineData.mimeType || 'audio/wav';
-            generationSource = 'gemini-3.8-flash-lite-tts';
-          }
-        } catch (tier1Err: any) {
-          console.warn('[TTS] Tier 1 failed:', tier1Err?.message || tier1Err);
-        }
+      if (!orResp.ok) {
+        const errText = await orResp.text().catch(() => '');
+        throw new Error(`OpenRouter TTS failed (status ${orResp.status}): ${errText.slice(0, 180)}`);
       }
 
-      // Tier 2: If Tier 1 failed, try gemini-3.8-flash-tts
-      if (ai && !rawBuffer) {
-        try {
-          console.log(`[TTS] Attempting Tier 2 (gemini-3.8-flash-tts) for ${charId} (${profile.label})...`);
-          const response = await ai.models.generateContent({
-            model: 'gemini-3.8-flash-tts',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: formattedScript,
-                    speechMetadata: {
-                      style: styleInstruction,
-                    },
-                  },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: [Modality.AUDIO],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: profile.voiceName },
-                },
-              },
-            },
-          });
-
-          const audioPart = response.candidates?.[0]?.content?.parts?.find((p: any) => Boolean(p?.inlineData?.data));
-          if (audioPart?.inlineData?.data) {
-            rawBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
-            mimeType = audioPart.inlineData.mimeType || 'audio/wav';
-            generationSource = 'gemini-3.8-flash-tts';
-          }
-        } catch (tier2Err: any) {
-          console.warn('[TTS] Tier 2 failed:', tier2Err?.message || tier2Err);
-        }
-      }
-
-      // Tier 3: If Tier 2 failed, try gemini-3.1-flash-tts-preview
-      if (ai && !rawBuffer) {
-        try {
-          console.log(`[TTS] Attempting Tier 3 (gemini-3.1-flash-tts-preview) for ${charId} (${profile.label})...`);
-          const fallbackPromptText = profile.fallbackPrompt(formattedScript, voiceName);
-          const response = await ai.models.generateContent({
-            model: 'gemini-3.1-flash-tts-preview',
-            contents: [{ parts: [{ text: fallbackPromptText }] }],
-            config: {
-              responseModalities: [Modality.AUDIO],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: profile.voiceName },
-                },
-              },
-            },
-          });
-
-          const audioPart = response.candidates?.[0]?.content?.parts?.find((p: any) => Boolean(p?.inlineData?.data));
-          if (audioPart?.inlineData?.data) {
-            rawBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
-            mimeType = audioPart.inlineData.mimeType || 'audio/pcm;rate=24000';
-            generationSource = 'gemini-3.1-flash-tts-preview';
-          }
-        } catch (tier3Err: any) {
-          console.warn('[TTS] Tier 3 failed:', tier3Err?.message || tier3Err);
-        }
-      }
+      const arrayBuf = await orResp.arrayBuffer();
+      rawBuffer = Buffer.from(arrayBuf);
+      mimeType = orResp.headers.get('content-type') || 'audio/wav';
 
       if (!rawBuffer || rawBuffer.length === 0) {
-        throw new Error('Failed to generate voice audio. Please try again in a few moments.');
+        throw new Error('OpenRouter TTS response did not contain audio payload.');
       }
 
       let sampleRate = 24000;

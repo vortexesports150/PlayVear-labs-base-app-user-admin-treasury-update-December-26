@@ -259,33 +259,34 @@ function buildSlotBindingsForScene(scene: MotionExplainerScene): CodedSlotImageB
 async function encodePngStreamToAlphaMov(params: {
   outMovPath: string;
   fps: number;
+  targetWidth?: number;
+  targetHeight?: number;
   renderFrames: (writePng: (buf: Buffer) => Promise<void>) => Promise<void>;
 }): Promise<boolean> {
-  const { outMovPath, fps, renderFrames } = params;
+  const { outMovPath, fps, targetWidth, targetHeight, renderFrames } = params;
 
-  const ff = spawn(
-    'ffmpeg',
-    [
-      '-y',
-      '-nostats',
-      '-loglevel',
-      'error',
-      '-f',
-      'image2pipe',
-      '-vcodec',
-      'png',
-      '-framerate',
-      String(fps),
-      '-i',
-      '-',
-      '-c:v',
-      'png',
-      '-pix_fmt',
-      'rgba',
-      outMovPath,
-    ],
-    { stdio: ['pipe', 'ignore', 'pipe'] }
-  );
+  const ffArgs = [
+    '-y',
+    '-nostats',
+    '-loglevel',
+    'error',
+    '-f',
+    'image2pipe',
+    '-vcodec',
+    'png',
+    '-framerate',
+    String(fps),
+    '-i',
+    '-',
+  ];
+
+  if (targetWidth && targetHeight) {
+    ffArgs.push('-vf', `scale=${targetWidth}:${targetHeight}:flags=lanczos`);
+  }
+
+  ffArgs.push('-c:v', 'png', '-pix_fmt', 'rgba', outMovPath);
+
+  const ff = spawn('ffmpeg', ffArgs, { stdio: ['pipe', 'ignore', 'pipe'] });
 
   let stderrText = '';
   ff.stderr?.on('data', (chunk: Buffer) => {
@@ -387,7 +388,7 @@ export async function prepareCodedMotionOverlays(params: {
       : Math.max(3, ...plan.scenes.map((s) => Number(s.end) || 0));
 
   const embeddedFontCss = getEmbeddedServerFontFacesCss();
-  const FPS = 30;
+  const FPS = 24;
   let browser: Browser | null = null;
 
   try {
@@ -447,6 +448,13 @@ export async function prepareCodedMotionOverlays(params: {
         Math.min(videoHeight - y, Math.round((boxRect.h * scaleY) / 2) * 2)
       );
 
+      // Fast CPU capture: scale capture buffer to max 720p width while preserving aspect, then FFmpeg lanczos scales to target wPx/hPx
+      const maxCapW = 720;
+      const maxCapH = 1280;
+      const capScale = Math.min(1, maxCapW / wPx, maxCapH / hPx);
+      const capW = Math.max(32, Math.round((wPx * capScale) / 2) * 2);
+      const capH = Math.max(32, Math.round((hPx * capScale) / 2) * 2);
+
       const rawDoc = buildCodedSceneDocumentHtml({
         codedSceneHtml: scene.codedSceneHtml || '',
         scene,
@@ -457,17 +465,17 @@ export async function prepareCodedMotionOverlays(params: {
         isServerRender: true,
       });
 
-      // Inline any remaining /explainer-svg or /explainer-icons relative paths and scale #coded-motion-root to viewport pixels
-      const rootScaleX = wPx / Math.max(1, boxRect.w);
-      const rootScaleY = hPx / Math.max(1, boxRect.h);
-      const scaleInjection = `<style>html, body { width: ${wPx}px !important; height: ${hPx}px !important; } #coded-motion-root { transform: scale(${rootScaleX.toFixed(5)}, ${rootScaleY.toFixed(5)}); transform-origin: top left; border-radius: ${Math.round(boxRect.r)}px; }</style></head>`;
+      // Inline any remaining /explainer-svg or /explainer-icons relative paths and scale #coded-motion-root to capture pixels
+      const rootScaleX = capW / Math.max(1, boxRect.w);
+      const rootScaleY = capH / Math.max(1, boxRect.h);
+      const scaleInjection = `<style>html, body { width: ${capW}px !important; height: ${capH}px !important; } #coded-motion-root { transform: scale(${rootScaleX.toFixed(5)}, ${rootScaleY.toFixed(5)}); transform-origin: top left; border-radius: ${Math.round(boxRect.r * capScale)}px; }</style></head>`;
       const docHtml = inlineLocalPublicAssetsInHtml(rawDoc).replace('</head>', scaleInjection);
 
       const outMovPath = path.join(os.tmpdir(), `coded_scene_${renderId}_${sIdx}.mov`);
       tempPaths.push(outMovPath);
 
       try {
-        await page.setViewportSize({ width: wPx, height: hPx });
+        await page.setViewportSize({ width: capW, height: capH });
         await page.setContent(docHtml, { waitUntil: 'load' });
         await page.evaluate(async () => {
           if (typeof (window as any).__codedMotionReady === 'function') {
@@ -476,9 +484,14 @@ export async function prepareCodedMotionOverlays(params: {
         });
 
         const totalFrames = Math.max(1, Math.ceil(spanSec * FPS));
+        console.log(
+          `[CodedMotionRenderer] Rendering scene #${sIdx + 1}/${codedScenes.length} (${totalFrames} frames @ ${FPS}fps, ${capW}x${capH}px)...`
+        );
         const ok = await encodePngStreamToAlphaMov({
           outMovPath,
           fps: FPS,
+          targetWidth: wPx,
+          targetHeight: hPx,
           renderFrames: async (writePng) => {
             for (let f = 0; f < totalFrames; f++) {
               const tRel = f / FPS;

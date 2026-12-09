@@ -2864,7 +2864,8 @@ Make it look better than flagship Apple/Stripe/Anthropic motion launch videos:
 const STATIC_CODED_MOTION_ADDENDUM = `
 CODED_SCENE_HTML REQUIREMENTS ARE ACTIVE:
 Include "codedSceneHtml" on every "explainer" scene (strictly omit or keep "" on "kinetic_caption" scenes).
-Use CSS custom properties (--accent, --important, --title, --body, --card-bg, --border, --font-bn, --font-en), self-contained <style> @keyframes, and expressive inline <svg> illustrations/connectors/charts. Escape quotes cleanly for valid JSON.`;
+Use CSS custom properties (--accent, --important, --title, --body, --card-bg, --border, --font-bn, --font-en), rich self-contained <style> @keyframes, and expressive inline <svg> illustrations/connectors/charts. Escape quotes cleanly for valid JSON.
+PREMIUM AGENCY-GRADE DESIGN: Craft fully rich, uncompromised agency-grade CSS animations, glassmorphism, 3D tilted card perspectives, and advanced SVG path stroke-dasharray animations for maximum visual polish.`;
 
 let cachedOpenRouterModels: { ids: string[]; fetchedAt: number } | null = null;
 const OPENROUTER_MODELS_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -3256,7 +3257,7 @@ Return ONLY valid JSON:`;
         'x-session-id': payload.session_id,
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(useCodedMotion ? 90000 : 45000),
+      signal: AbortSignal.timeout(useCodedMotion ? 120000 : 45000),
     });
 
     if (!orResp.ok) {
@@ -3284,21 +3285,16 @@ Return ONLY valid JSON:`;
 
   if (!parsed && openrouterKeyPool.length > 0) {
     const preferredClaudeSonnetModels = [
-      'anthropic/claude-sonnet-4.6',
-      'anthropic/claude-sonnet-4.5',
-      'anthropic/claude-sonnet-4',
       'anthropic/claude-3.7-sonnet',
       'anthropic/claude-3.5-sonnet',
     ];
     const preferredGeminiModels = [
       'google/gemini-3-flash-preview',
-      'google/gemini-3.5-flash-lite',
-      'google/gemini-3.1-flash-lite',
+      'google/gemini-2.5-flash',
       'google/gemini-2.5-flash-lite',
-      'google/gemini-3.8-flash',
     ];
     let openRouterModels = useCodedMotion
-      ? [...preferredClaudeSonnetModels, ...preferredGeminiModels]
+      ? [...preferredClaudeSonnetModels]
       : [...preferredGeminiModels, ...preferredClaudeSonnetModels];
 
     const activeIds = await fetchActiveOpenRouterModelIds();
@@ -3307,7 +3303,7 @@ Return ONLY valid JSON:`;
       const dynamicSonnet = activeIds
         .filter(
           (id) =>
-            /^anthropic\/claude-.*sonnet/i.test(id) &&
+            /^anthropic\/claude-3\.[57]-sonnet/i.test(id) &&
             !/:thinking|:beta|:free/i.test(id)
         )
         .sort()
@@ -3328,7 +3324,7 @@ Return ONLY valid JSON:`;
         ...dynamicGeminiFlash.filter((id) => !preferredGeminiModels.includes(id)),
       ];
       const merged = useCodedMotion
-        ? [...prioritizedClaude, ...prioritizedGemini]
+        ? prioritizedClaude.length > 0 ? prioritizedClaude : preferredClaudeSonnetModels
         : [...prioritizedGemini, ...prioritizedClaude];
       if (merged.length > 0) {
         openRouterModels = merged;
@@ -3341,7 +3337,7 @@ Return ONLY valid JSON:`;
         try {
           console.log(`[MotionExplainer] Calling ${orModel} via OpenRouter (key #${oIdx + 1})...`);
           let result = await tryOpenRouterModel(orKey, orModel, !orModel.startsWith('anthropic/'));
-          if (!result.cand && result.status === 400) {
+          if (!result.cand && result.status === 400 && !orModel.startsWith('anthropic/')) {
             console.warn(
               `[MotionExplainer] OpenRouter ${orModel} returned 400 with strict params, retrying plain JSON prompt...`
             );
@@ -3363,14 +3359,39 @@ Return ONLY valid JSON:`;
             : `OpenRouter ${orModel} returned ${result.cand ? `too few scenes (${result.cand.scenes?.length || 0})` : 'empty/invalid JSON'}`;
           console.warn(`[MotionExplainer] ${lastGroqNote}`);
 
-          // Invalid auth key or insufficient credits — stop trying models on this key
-          if (result.status === 401 || result.status === 402 || result.status === 403) break;
+          // Stop immediately on insufficient credit or invalid key so client gets feedback right away
+          if (result.status === 402) {
+            console.warn(`[MotionExplainer] OpenRouter returned 402 (Payment/Credits required). Stopping OpenRouter loop.`);
+            if (useCodedMotion) {
+              throw new Error('OpenRouter account balance is empty ($0). Please top up credits on openrouter.ai to use Claude Motion Graphics.');
+            }
+            break orLoop;
+          }
+          if (result.status === 401 || result.status === 403) {
+            console.warn(`[MotionExplainer] OpenRouter returned ${result.status} (Auth error). Check OPENROUTER_API_KEY.`);
+            if (useCodedMotion) {
+              throw new Error('Invalid OPENROUTER_API_KEY. Please check your OpenRouter API key.');
+            }
+            break orLoop;
+          }
         } catch (orErr: any) {
           lastGroqNote = `OpenRouter ${orModel} exception: ${orErr?.message || orErr}`;
           console.warn(`[MotionExplainer] ${lastGroqNote}`);
+          if (orErr?.message?.includes('OpenRouter account balance') || orErr?.message?.includes('OPENROUTER_API_KEY')) {
+            throw orErr;
+          }
         }
       }
     }
+  }
+
+  // If user explicitly requested Claude Motion Graphics, fail fast with a clear message rather than falling back to Groq
+  if (useCodedMotion && !parsed) {
+    throw new Error(
+      lastGroqNote
+        ? `Claude Motion Graphics: ${lastGroqNote}`
+        : 'Could not generate Claude Motion Graphics via OpenRouter. Please check your OpenRouter balance and API key.'
+    );
   }
 
   // Active Groq flagship models prioritized:

@@ -856,11 +856,15 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  const estimatedCreditCost = engineMode === 'v4'
-    ? script.trim().length > 0
-      ? Math.max(0.01, roundCredits((script.length / 1000) * (pricingSettings.v4CharRate || 7.2)))
-      : 0
-    : 0;
+  const isV2FreeExhausted = v2UsedToday >= MAX_V2_DAILY_LIMIT;
+  const estimatedCreditCost =
+    engineMode === 'v4'
+      ? script.trim().length > 0
+        ? Math.max(0.01, roundCredits((script.length / 1000) * (pricingSettings.v4CharRate || 7.2)))
+        : 0
+      : engineMode === 'v2' && isV2FreeExhausted && script.trim().length > 0
+      ? Math.max(0.01, roundCredits((script.length / 1000) * 3))
+      : 0;
 
   const handleGenerate = async () => {
     if (isGenerating || engineMode === 'v3') return;
@@ -893,31 +897,28 @@ export default function App() {
       setErrorMessage('Too long text');
       return;
     }
+    let isV2FreeUsed = false;
     if (engineMode === 'v2') {
-      try {
-        const todayStr = new Date().toISOString().split('T')[0];
-
-        // Check 1: Device LocalStorage + state check
-        const storageKey = `playvear_v2_usage_${todayStr}`;
-        const countStr = localStorage.getItem(storageKey) || '0';
-        const currentCount = parseInt(countStr, 10) || 0;
-
-        if (currentCount >= MAX_V2_DAILY_LIMIT || v2UsedToday >= MAX_V2_DAILY_LIMIT) {
-          setErrorMessage('Daily generation limit reached. Model V2 allows 1 voice per day.');
-          return;
-        }
-
-        // Check 2: Google Account / Firebase UID check (if signed in)
-        if (googleUser?.uid) {
-          const isAccountExceeded = await checkUserV2Limit(googleUser.uid);
-          if (isAccountExceeded) {
+      const todayStr = new Date().toISOString().split('T')[0];
+      const storageKey = `playvear_v2_usage_${todayStr}`;
+      const countStr = localStorage.getItem(storageKey) || '0';
+      const localCount = Math.max(parseInt(countStr, 10) || 0, v2UsedToday);
+      isV2FreeUsed = localCount >= MAX_V2_DAILY_LIMIT;
+      if (!isV2FreeUsed && googleUser?.uid) {
+        try {
+          const accountUsed = await checkUserV2Limit(googleUser.uid);
+          if (accountUsed) {
+            isV2FreeUsed = true;
             setV2UsedToday((prev) => Math.max(prev, MAX_V2_DAILY_LIMIT));
-            setErrorMessage('Daily generation limit reached. Model V2 allows 1 voice per day.');
-            return;
           }
-        }
-      } catch (e) {
-        console.warn('V2 daily limit check warning:', e);
+        } catch {}
+      }
+
+      // Rule: Free tier is max 30 seconds (~400 characters)
+      const maxFreeChars = 400; // ~30 seconds of spoken speech
+      if (!isV2FreeUsed && normalizedScript.length > maxFreeChars) {
+        setErrorMessage('Free limit allows max 30 seconds (400 characters). Please shorten text to 30s for free, or use credits after the free limit.');
+        return;
       }
     }
 
@@ -932,18 +933,33 @@ export default function App() {
       }
     }
 
-    // In Model V4 (Paid Voice Cloning), check paid key + login BEFORE atomic credit hold
+    // Charge calculations for Model V2 (paid after free limit) and Model V4
+    let v2ChargeAmount = 0;
     let v4ChargeAmount = 0;
-    if (engineMode === 'v4') {
+    if (engineMode === 'v2') {
+      if (isV2FreeUsed) {
+        if (!googleUser?.uid) {
+          authIntentRef.current = 'general';
+          setShowGoogleAuthModal(true);
+          return;
+        }
+        v2ChargeAmount = Math.max(
+          0.01,
+          roundCredits((normalizedScript.length / 1000) * 3)
+        );
+      }
+    } else if (engineMode === 'v4') {
       const hasKey = Boolean(cartesiaPaidApiKey) || hasPaidKey;
       if (!hasKey) {
         console.error('Model V4 paid key missing.');
         setErrorMessage(GENERIC_USER_ERROR);
+        setIsGenerating(false);
         return;
       }
       if (!googleUser?.uid) {
         authIntentRef.current = 'general';
         setShowGoogleAuthModal(true);
+        setIsGenerating(false);
         return;
       }
       v4ChargeAmount = Math.max(
@@ -957,14 +973,15 @@ export default function App() {
 
     // Upfront atomic balance check & deduction immediately upon clicking Generate
     let creditHold: UpfrontCreditHold | null = null;
-    if (engineMode === 'v4' && googleUser?.uid && v4ChargeAmount > 0) {
-      creditHold = await holdUserCreditsUpfront(googleUser.uid, v4ChargeAmount);
+    const activeChargeAmount = engineMode === 'v4' ? v4ChargeAmount : v2ChargeAmount;
+    if (activeChargeAmount > 0 && googleUser?.uid) {
+      creditHold = await holdUserCreditsUpfront(googleUser.uid, activeChargeAmount);
       if (!creditHold.charged) {
         setIsGenerating(false);
         if (creditHold.reason === 'insufficient_credits') {
           const liveBal = creditHold.previousBalance ?? userCredit;
           setErrorMessage(
-            `You don't have enough credits. This voice requires ${v4ChargeAmount.toFixed(2)} credits. Current balance: ${liveBal.toFixed(2)} credits.`
+            `You don't have enough credits. This voice requires ${activeChargeAmount.toFixed(2)} credits. Current balance: ${liveBal.toFixed(2)} credits.`
           );
           setShowCreditsModal(true);
         } else {
@@ -1006,6 +1023,7 @@ export default function App() {
             text: normalizedScript,
             character: selectedCharacter,
             voiceName: CHARACTERS.find((c) => c.id === selectedCharacter)?.name || selectedCharacter,
+            useCredits: v2ChargeAmount > 0,
           };
 
       const idToken = await getFirebaseIdToken().catch(() => null);
@@ -1162,28 +1180,32 @@ export default function App() {
           cost = roundCredits((charCount / 1000) * 6.0);
           charge = v4ChargeAmount || roundCredits((charCount / 1000) * (pricingSettings.v4CharRate || 7.2));
           profit = roundCredits(charge - cost);
+        } else if (engineMode === 'v2' && v2ChargeAmount > 0) {
+          cost = roundCredits((charCount / 1000) * 1.1);
+          charge = v2ChargeAmount;
+          profit = Math.max(0, roundCredits(charge - cost));
         }
 
         saveGenerationHistory({
           id: 'voice_' + Date.now(),
           type: 'voice',
-          model: engineMode.toUpperCase(),
+          model: engineMode === 'v2' && v2ChargeAmount > 0 ? 'V2 (OpenRouter TTS Paid)' : engineMode.toUpperCase(),
           userId: googleUser.uid,
           userEmail: googleUser.email || '',
           chars: charCount,
           cost,
           charge,
           profit,
-          isPaid: engineMode === 'v4',
+          isPaid: engineMode === 'v4' || v2ChargeAmount > 0,
           status: 'completed'
         });
       }
     } catch (err: any) {
       console.error('Generation error:', err);
       const refunded = creditHold?.charged
-        ? await creditHold.refund('Voice V4 API generation failed')
+        ? await creditHold.refund(`Voice ${engineMode.toUpperCase()} API generation failed`)
         : false;
-      if (engineMode === 'v4' && googleUser?.uid) {
+      if ((engineMode === 'v4' || v2ChargeAmount > 0) && googleUser?.uid) {
         saveGenerationHistory({
           id: 'voice_err_' + Date.now(),
           type: 'voice',
@@ -1200,7 +1222,7 @@ export default function App() {
         }).catch(() => {});
       }
       setErrorMessage(
-        refunded ? `${GENERIC_USER_ERROR} (Credits refunded)` : GENERIC_USER_ERROR
+        refunded ? `${GENERIC_USER_ERROR} (Credits refunded)` : err?.message || GENERIC_USER_ERROR
       );
     } finally {
       setIsGenerating(false);
@@ -1633,8 +1655,11 @@ export default function App() {
             className="flex items-center gap-1.5 font-mono select-none tracking-wider uppercase text-[8px] sm:text-[9px] px-1"
           >
             <span className={engineMode === 'v4' ? "text-fuchsia-400 font-bold drop-shadow-[0_0_6px_rgba(255,0,234,0.3)]" : "text-cyan-400/90 font-medium drop-shadow-[0_0_6px_rgba(0,243,255,0.25)]"}>
-              {engineMode === 'v2' &&
-                `DAILY FREE LIMIT: ${Math.max(0, MAX_V2_DAILY_LIMIT - v2UsedToday)}/${MAX_V2_DAILY_LIMIT} GENERATION REMAINING (1 MIN MAX)`
+              {engineMode === 'v2' && !isV2FreeExhausted &&
+                `DAILY FREE LIMIT: ${Math.max(0, MAX_V2_DAILY_LIMIT - v2UsedToday)}/${MAX_V2_DAILY_LIMIT} GENERATION REMAINING (MAX 30 SEC / 400 CHARS)`
+              }
+              {engineMode === 'v2' && isV2FreeExhausted &&
+                `FREE LIMIT USED • PAID MODE: UNLIMITED (3 CREDITS / 1000 CHARS)`
               }
               {engineMode === 'v4' &&
                 `PAID MODEL: UNLIMITED GENERATIONS (${pricingSettings.v4CharRate || 7.2} CREDITS / 1000 CHARS)`
@@ -1674,9 +1699,9 @@ export default function App() {
           {/* Character counter & estimated voice length */}
           <div className="flex items-center justify-between px-1 text-xs">
             <div>
-              {script.length > (engineMode === 'v4' ? 5000 : 1500) && (
+              {script.length > (engineMode === 'v4' ? 5000 : engineMode === 'v2' && !isV2FreeExhausted ? 400 : 2500) && (
                 <span className="text-[9px] font-bold text-fuchsia-400 animate-pulse drop-shadow-[0_0_8px_rgba(255,0,234,0.5)]">
-                  ⚠️ Too long text
+                  {engineMode === 'v2' && !isV2FreeExhausted ? '⚠️ Free limit max 30s (400 chars)' : '⚠️ Too long text'}
                 </span>
               )}
             </div>
@@ -1698,11 +1723,11 @@ export default function App() {
                   return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
                 })()}
               </span>
-              {engineMode === 'v4' && script.trim().length > 0 && (
+              {(engineMode === 'v4' || (engineMode === 'v2' && isV2FreeExhausted)) && script.trim().length > 0 && (
                 <>
                   <span className="text-fuchsia-500/60 font-bold">|</span>
                   <span id="script-estimated-cost" className="text-cyan-400/90 font-medium">
-                    Estimated Cost: {estimatedCreditCost.toFixed(2)} Credits
+                    Est. Charge: {estimatedCreditCost.toFixed(2)} Credits
                   </span>
                 </>
               )}
