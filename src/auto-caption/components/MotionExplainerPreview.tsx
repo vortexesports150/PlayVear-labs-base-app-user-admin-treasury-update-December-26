@@ -7,6 +7,7 @@ import {
   MotionExplainerCaptionOutAnim,
   MotionExplainerPlan,
   MotionExplainerPresenterAnim,
+  MotionExplainerScene,
   MotionExplainerTheme,
   SubtitleStyle,
   WordItem,
@@ -18,6 +19,7 @@ import {
   computeBoxRect,
   computeKineticCaptionLayout,
   computeMotionExplainerSceneLayout,
+  fitExplainerText,
   getCanonicalCanvasSize,
   getDefaultExplainerBoxForAspect,
   getSampleExplainerPlan,
@@ -27,6 +29,7 @@ import {
   resolveSceneVisualPalette,
   shouldSceneUse3dLayout,
 } from '../utils/motionExplainerLayout';
+import { buildCodedSceneDocumentHtml } from '../utils/codedMotionSanitizer';
 import { DualScriptText } from './DualScriptText';
 
 interface MotionExplainerPreviewProps {
@@ -50,6 +53,8 @@ interface MotionExplainerPreviewProps {
   onRetryAnalyze?: () => void;
   onGeneratePlan?: () => void;
   explainerRate?: number;
+  isClaudeMode?: boolean;
+  onToggleClaudeMode?: (enabled: boolean) => void;
   onUploadSlotImage?: (sceneIndex: number, slotIndex: number, file: File) => void;
 }
 
@@ -149,25 +154,25 @@ function getEnterAnimCss(
   switch (enterAnim) {
     case 'elastic_bounce':
       return isPunch
-        ? 'meEnterElastic 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
-        : 'meEnterElastic 185ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+        ? 'meEnterElastic 70ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards'
+        : 'meEnterElastic 60ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards';
     case 'slide_up':
-      return 'meEnterSlideUp 170ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterSlideUp 55ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
     case 'slide_left':
-      return 'meEnterSlideLeft 170ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterSlideLeft 55ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
     case 'draw_sweep':
-      return 'meEnterDrawSweep 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterDrawSweep 65ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'type_reveal':
-      return 'meEnterTypeReveal 200ms steps(12, end) forwards';
+      return 'meEnterTypeReveal 70ms steps(18, end) forwards';
     case 'zoom_blur':
-      return 'meEnterZoomBlur 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterZoomBlur 60ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
     case 'split_unfold':
-      return 'meEnterSplitUnfold 175ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterSplitUnfold 65ms cubic-bezier(0.25, 1, 0.5, 1) forwards';
     case 'kinetic_pop':
     default:
       return isPunch
-        ? 'meZoomSettle 195ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
-        : 'meSoftSettle 155ms ease-out forwards';
+        ? 'meZoomSettle 65ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards'
+        : 'meSoftSettle 50ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
   }
 }
 
@@ -178,18 +183,18 @@ function getIconMotionCss(
   if (!revealed) return undefined;
   switch (iconMotion) {
     case 'float_drift':
-      return 'meIconPop 165ms cubic-bezier(0.22, 1, 0.36, 1) forwards, meIconFloat 2.4s ease-in-out 165ms infinite';
+      return 'meIconPop 55ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards, meIconFloat 2.6s ease-in-out 55ms infinite';
     case 'pulse_glow':
-      return 'meIconPop 145ms ease-out forwards, meIconPulse 1.6s ease-in-out 145ms infinite';
+      return 'meIconPop 50ms ease-out forwards, meIconPulse 1.8s ease-in-out 50ms infinite';
     case 'slide_in':
-      return 'meIconSlideIn 165ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meIconSlideIn 55ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
     case 'spin_settle':
-      return 'meIconSpinSettle 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meIconSpinSettle 70ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'draw_wipe':
-      return 'meIconDrawWipe 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meIconDrawWipe 60ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
     case 'pop_bounce':
     default:
-      return 'meIconPop 165ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meIconPop 60ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards';
   }
 }
 
@@ -247,6 +252,27 @@ function getPresenterAnimCss(
   }
 }
 
+function getSceneTransitionCss(
+  transition: string | undefined,
+  isPlaying: boolean
+): string | undefined {
+  if (!isPlaying || !transition || transition === 'none') return undefined;
+  switch (transition) {
+    case 'cross_dissolve':
+      return 'meTransDissolve 60ms ease-out forwards';
+    case 'zoom_through':
+      return 'meTransZoomThrough 65ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
+    case 'whip_pan':
+      return 'meTransWhipPan 55ms cubic-bezier(0.16, 1, 0.3, 1) forwards';
+    case 'flash_cut':
+      return 'meTransFlashCut 50ms ease-out forwards';
+    case 'glitch':
+      return 'meTransGlitch 55ms steps(4, end) forwards';
+    default:
+      return undefined;
+  }
+}
+
 function getKineticCaptionAnimCss(
   inAnim: MotionExplainerCaptionInAnim,
   outAnim: MotionExplainerCaptionOutAnim,
@@ -255,44 +281,131 @@ function getKineticCaptionAnimCss(
   if (isExiting) {
     switch (outAnim) {
       case 'zoom_out':
-        return 'meCapOutZoom 220ms ease-in forwards';
+        return 'meCapOutZoom 60ms ease-in forwards';
       case 'pop_out':
-        return 'meCapOutPop 210ms ease-in forwards';
+        return 'meCapOutPop 55ms ease-in forwards';
       case 'slide_down':
-        return 'meCapOutSlideDown 220ms ease-in forwards';
+        return 'meCapOutSlideDown 60ms ease-in forwards';
       case 'slide_up':
-        return 'meCapOutSlideUp 220ms ease-in forwards';
+        return 'meCapOutSlideUp 60ms ease-in forwards';
       case 'slide_left':
-        return 'meCapOutSlideLeft 220ms ease-in forwards';
+        return 'meCapOutSlideLeft 60ms ease-in forwards';
       case 'slide_right':
-        return 'meCapOutSlideRight 220ms ease-in forwards';
+        return 'meCapOutSlideRight 60ms ease-in forwards';
       case 'blur_out':
-        return 'meCapOutBlur 240ms ease-in forwards';
+        return 'meCapOutBlur 70ms ease-in forwards';
       case 'fade':
       default:
-        return 'meCapOutFade 210ms ease-in forwards';
+        return 'meCapOutFade 55ms ease-in forwards';
     }
   }
   switch (inAnim) {
     case 'elastic_drop':
-      return 'meEnterElastic 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterElastic 65ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'zoom_in':
-      return 'meZoomSettle 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meZoomSettle 60ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'blur_focus':
-      return 'meEnterZoomBlur 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterZoomBlur 55ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'slide_up':
-      return 'meEnterSlideUp 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterSlideUp 50ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'slide_left':
-      return 'meEnterSlideLeft 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meEnterSlideLeft 50ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'slide_right':
-      return 'mePresSlideRight 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'mePresSlideRight 50ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
     case 'fade':
-      return 'mePresFadeIn 320ms ease-out forwards';
+      return 'mePresFadeIn 45ms ease-out forwards';
     case 'pop_bounce':
     default:
-      return 'meIconPop 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      return 'meIconPop 50ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
   }
 }
+
+interface CodedSceneFrameProps {
+  scene: MotionExplainerScene;
+  boxRect: { x: number; y: number; w: number; h: number; r: number };
+  themeId?: MotionExplainerTheme;
+  currentTime: number;
+  isPlaying: boolean;
+}
+
+const CodedSceneFrame: React.FC<CodedSceneFrameProps> = ({
+  scene,
+  boxRect,
+  themeId,
+  currentTime,
+  isPlaying,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const slotKey = (scene.slots || [])
+    .map((sl) => `${sl.id}:${sl.iconId}:${sl.customImageDataUrl ? sl.customImageDataUrl.length : 0}`)
+    .join('|');
+
+  const docHtml = useMemo(() => {
+    const originPrefix = typeof window !== 'undefined' ? window.location.origin : '';
+    const slotImages = (scene.slots || []).map((sl, idx) => ({
+      index: idx,
+      src: sl.customImageDataUrl,
+      fallbackIconUrl: getExplainerIconUrl(sl.iconId),
+      label: sl.label,
+    }));
+    return buildCodedSceneDocumentHtml({
+      codedSceneHtml: scene.codedSceneHtml || '',
+      scene,
+      width: boxRect.w,
+      height: boxRect.h,
+      theme: themeId,
+      slotImages,
+      originPrefix,
+      isServerRender: false,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene.id, scene.codedSceneHtml, boxRect.w, boxRect.h, themeId, slotKey]);
+
+  const postSync = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const tRel = Math.max(0, currentTime - (Number(scene.start) || 0));
+    win.postMessage({ type: 'coded_motion_sync', t: tRel, isPlaying }, '*');
+  };
+
+  useEffect(() => {
+    postSync();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTime, isPlaying, scene.id, scene.start, docHtml]);
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: `${boxRect.x}px`,
+        top: `${boxRect.y}px`,
+        width: `${boxRect.w}px`,
+        height: `${boxRect.h}px`,
+        borderRadius: `${boxRect.r}px`,
+        overflow: 'hidden',
+        pointerEvents: 'none',
+        animation: getSceneTransitionCss(scene.transition, isPlaying),
+      }}
+    >
+      <iframe
+        ref={iframeRef}
+        title={`Coded Motion Scene ${scene.id}`}
+        sandbox="allow-scripts"
+        srcDoc={docHtml}
+        onLoad={postSync}
+        style={{
+          width: '100%',
+          height: '100%',
+          border: 'none',
+          background: 'transparent',
+          display: 'block',
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+};
 
 export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   plan,
@@ -315,6 +428,8 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   onRetryAnalyze,
   onGeneratePlan,
   explainerRate = 3,
+  isClaudeMode = true,
+  onToggleClaudeMode,
   onUploadSlotImage,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -653,7 +768,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   );
 
   const palette = useMemo(
-    () => resolveSceneVisualPalette(activeScene, activeSceneIndex, themeId, director),
+    () => resolveSceneVisualPalette(activeScene, activeSceneIndex, (themeId || 'glass_dark') as MotionExplainerTheme, director),
     [activeScene, activeSceneIndex, themeId, director]
   );
 
@@ -1076,72 +1191,105 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     <div className="w-full flex flex-col items-center gap-2">
       <style>{`
         @keyframes meZoomSettle {
-          0% { transform: scale(1.36); opacity: 0.55; }
-          60% { transform: scale(0.96); opacity: 1; }
+          0% { transform: scale(0.35); opacity: 0; }
+          60% { transform: scale(1.22); opacity: 1; }
+          82% { transform: scale(0.95); opacity: 1; }
           100% { transform: scale(1); opacity: 1; }
         }
         @keyframes meSoftSettle {
-          0% { transform: scale(1.12); opacity: 0.6; }
-          100% { transform: scale(1); opacity: 1; }
+          0% { transform: scale(0.65) translateY(24px); opacity: 0; }
+          72% { transform: scale(1.04) translateY(-2px); opacity: 1; }
+          100% { transform: scale(1) translateY(0); opacity: 1; }
         }
         @keyframes meEnterElastic {
-          0% { transform: translateY(18px) scale(0.78); opacity: 0.55; }
-          65% { transform: translateY(-3px) scale(1.06); opacity: 1; }
+          0% { transform: translateY(54px) scale(0.48); opacity: 0; }
+          62% { transform: translateY(-8px) scale(1.14); opacity: 1; }
+          82% { transform: translateY(2px) scale(0.96); opacity: 1; }
           100% { transform: translateY(0) scale(1); opacity: 1; }
         }
         @keyframes meEnterSlideUp {
-          0% { transform: translateY(18px); opacity: 0.55; }
+          0% { transform: translateY(68px); opacity: 0; }
           100% { transform: translateY(0); opacity: 1; }
         }
         @keyframes meEnterSlideLeft {
-          0% { transform: translateX(24px); opacity: 0.55; }
-          100% { transform: translateX(0); opacity: 1; }
+          0% { transform: translateX(84px) scale(0.94); opacity: 0; }
+          100% { transform: translateX(0) scale(1); opacity: 1; }
         }
         @keyframes meEnterDrawSweep {
-          0% { clip-path: inset(0 100% 0 0); opacity: 0.7; }
-          100% { clip-path: inset(0 0 0 0); opacity: 1; }
+          0% { clip-path: inset(0 100% 0 0); transform: translateX(-24px); opacity: 0; }
+          20% { opacity: 1; }
+          100% { clip-path: inset(0 0 0 0); transform: translateX(0); opacity: 1; }
         }
         @keyframes meEnterTypeReveal {
-          0% { clip-path: inset(0 100% 0 0); opacity: 0.85; }
+          0% { clip-path: inset(0 100% 0 0); opacity: 0; }
+          10% { opacity: 1; }
           100% { clip-path: inset(0 0 0 0); opacity: 1; }
         }
         @keyframes meEnterZoomBlur {
-          0% { transform: scale(1.24); opacity: 0.55; filter: blur(2px); }
+          0% { transform: scale(1.58); opacity: 0; filter: blur(12px); }
           100% { transform: scale(1); opacity: 1; filter: blur(0px); }
         }
         @keyframes meEnterSplitUnfold {
-          0% { clip-path: inset(0 36% 0 36%); opacity: 0.6; transform: scaleX(0.92); }
-          100% { clip-path: inset(0 0 0 0); opacity: 1; transform: scaleX(1); }
+          0% { clip-path: inset(0 50% 0 50%); opacity: 0; transform: perspective(600px) rotateY(-35deg) scale(0.78); }
+          65% { clip-path: inset(0 0 0 0); opacity: 1; transform: perspective(600px) rotateY(4deg) scale(1.03); }
+          100% { clip-path: inset(0 0 0 0); opacity: 1; transform: perspective(600px) rotateY(0deg) scale(1); }
         }
         @keyframes meIconPop {
-          0% { transform: translateY(10px) scale(0.76); opacity: 0.65; }
-          65% { transform: translateY(-2px) scale(1.06); opacity: 1; }
-          100% { transform: translateY(0) scale(1); opacity: 1; }
+          0% { transform: translateY(32px) scale(0.28) rotate(-10deg); opacity: 0; }
+          62% { transform: translateY(-7px) scale(1.24) rotate(3deg); opacity: 1; }
+          82% { transform: translateY(2px) scale(0.95); opacity: 1; }
+          100% { transform: translateY(0) scale(1) rotate(0deg); opacity: 1; }
         }
         @keyframes meIconFloat {
-          0%, 100% { transform: translateY(0); }
-          50% { transform: translateY(-8px); }
+          0%, 100% { transform: translateY(0) rotate(0deg); }
+          50% { transform: translateY(-12px) rotate(3deg); }
         }
         @keyframes meIconPulse {
-          0%, 100% { transform: scale(1); }
-          50% { transform: scale(1.09); }
+          0%, 100% { transform: scale(1); filter: drop-shadow(0 0 0px transparent); }
+          50% { transform: scale(1.16); filter: drop-shadow(0 0 16px rgba(0, 245, 212, 0.7)); }
         }
         @keyframes meIconSlideIn {
-          0% { transform: translateX(20px); opacity: 0.65; }
-          100% { transform: translateX(0); opacity: 1; }
+          0% { transform: translateX(64px) scale(0.78); opacity: 0; }
+          72% { transform: translateX(-6px) scale(1.05); opacity: 1; }
+          100% { transform: translateX(0) scale(1); opacity: 1; }
         }
         @keyframes meIconSpinSettle {
-          0% { transform: translateY(-10px) rotate(-12deg) scale(0.82); opacity: 0.65; }
-          70% { transform: translateY(2px) rotate(4deg) scale(1.05); opacity: 1; }
+          0% { transform: translateY(-24px) rotate(-140deg) scale(0.3); opacity: 0; }
+          68% { transform: translateY(4px) rotate(14deg) scale(1.18); opacity: 1; }
+          86% { transform: translateY(-1px) rotate(-4deg) scale(0.97); opacity: 1; }
           100% { transform: translateY(0) rotate(0deg) scale(1); opacity: 1; }
         }
         @keyframes meIconDrawWipe {
-          0% { clip-path: inset(0 100% 0 0); transform: translateX(-10px); opacity: 0.7; }
+          0% { clip-path: inset(0 100% 0 0); transform: translateX(-32px); opacity: 0; }
+          25% { opacity: 1; }
           100% { clip-path: inset(0 0 0 0); transform: translateX(0); opacity: 1; }
         }
         @keyframes mePresenterBreath {
           0%, 100% { transform: scale(1) translateY(0px); }
           50% { transform: scale(1.032) translateY(-3px); }
+        }
+        @keyframes meTransDissolve {
+          0% { opacity: 0; transform: scale(0.97); }
+          100% { opacity: 1; transform: scale(1); }
+        }
+        @keyframes meTransZoomThrough {
+          0% { opacity: 0; transform: scale(1.45); filter: blur(8px); }
+          100% { opacity: 1; transform: scale(1); filter: blur(0px); }
+        }
+        @keyframes meTransWhipPan {
+          0% { opacity: 0; transform: translateX(120px) skewX(-12deg); }
+          100% { opacity: 1; transform: translateX(0) skewX(0deg); }
+        }
+        @keyframes meTransFlashCut {
+          0% { opacity: 0; filter: brightness(2.2); }
+          50% { opacity: 1; filter: brightness(1.4); }
+          100% { opacity: 1; filter: brightness(1); }
+        }
+        @keyframes meTransGlitch {
+          0% { opacity: 0; transform: translateX(-10px); filter: hue-rotate(90deg); }
+          30% { opacity: 0.7; transform: translateX(8px); }
+          60% { opacity: 0.9; transform: translateX(-4px); }
+          100% { opacity: 1; transform: translateX(0); filter: hue-rotate(0deg); }
         }
         @keyframes mePresFadeIn {
           0% { opacity: 0.12; transform: scale(0.98); }
@@ -1301,12 +1449,15 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             (() => {
               const activeBeat =
                 kineticLayout.beats.find(
-                  (b) => currentTime >= b.start && currentTime <= b.end
+                  (b) => currentTime >= b.start - 0.03 && currentTime <= b.end
+                ) ||
+                kineticLayout.beats.find(
+                  (b) => currentTime < b.start
                 ) ||
                 kineticLayout.beats[kineticLayout.beats.length - 1] ||
                 kineticLayout.beats[0];
               if (!activeBeat) return null;
-              const isExiting = isPlaying && activeBeat.end - currentTime <= 0.24;
+              const isExiting = isPlaying && activeBeat.end - currentTime <= 0.08;
               const beatAnim = getKineticCaptionAnimCss(
                 kineticLayout.inAnim,
                 kineticLayout.outAnim,
@@ -1381,8 +1532,173 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                 </div>
               );
             })()
+          ) : activeScene.codedSceneHtml &&
+            activeScene.codedSceneHtml.trim().length > 20 &&
+            director.claudeCodedMotion !== false ? (
+            <>
+              <CodedSceneFrame
+                key={`coded-frame-${activeScene.id}`}
+                scene={activeScene}
+                boxRect={boxRect}
+                themeId={themeId}
+                currentTime={currentTime}
+                isPlaying={isPlaying}
+              />
+
+              {/* App-owned synced external Bengali caption bar (matches server ASS renderer) */}
+              {!style.noCaptions &&
+                (() => {
+                  const sortedSlots = [...(activeScene.slots || [])]
+                    .filter((sl) => (sl.label || '').trim().length > 0)
+                    .sort(
+                      (a, b) =>
+                        (Number(a.revealAtSec) || activeScene.start) -
+                        (Number(b.revealAtSec) || activeScene.start)
+                    );
+                  let activeCapText = (activeScene.title || '').trim();
+                  let activeImpWords = activeScene.importantWords;
+                  if (sortedSlots.length > 0) {
+                    let chosen = sortedSlots[0];
+                    for (let i = 0; i < sortedSlots.length; i++) {
+                      const rev = Number(sortedSlots[i].revealAtSec) || activeScene.start;
+                      if (currentTime >= rev - 0.03) chosen = sortedSlots[i];
+                    }
+                    activeCapText = chosen.label.trim();
+                    activeImpWords = chosen.importantWords || activeScene.importantWords;
+                  }
+                  if (!activeCapText) return null;
+
+                  const capFontSize = Math.max(
+                    36,
+                    Math.round(Math.min(canonical.w, canonical.h) * 0.044)
+                  );
+                  const capMaxW = Math.round(canonical.w * 0.88);
+                  const spaceBelow = canonical.h - (boxRect.y + boxRect.h);
+                  const capY =
+                    spaceBelow >= 115
+                      ? Math.round(boxRect.y + boxRect.h + Math.min(82, spaceBelow * 0.45))
+                      : boxRect.y >= 150
+                      ? Math.round(boxRect.y - 54)
+                      : Math.round(canonical.h * 0.90);
+                  const fitted = fitExplainerText(activeCapText, capMaxW, capFontSize, 2);
+                  const capLines =
+                    fitted.lines.length > 0 ? fitted.lines : [fitted.text || activeCapText];
+
+                  return (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `${Math.round((canonical.w - capMaxW) / 2)}px`,
+                        top: `${capY}px`,
+                        width: `${capMaxW}px`,
+                        transform: 'translateY(-50%)',
+                        textAlign: 'center',
+                        fontFamily: `"${sceneFont}", sans-serif`,
+                        fontSize: `${capFontSize}px`,
+                        fontWeight: 800,
+                        lineHeight: 1.18,
+                        color: '#ffffff',
+                        WebkitTextStroke: '3px #05070d',
+                        paintOrder: 'stroke fill',
+                        textShadow:
+                          palette.glowColor !== 'none' && palette.glowStrength > 0
+                            ? `0 4px 16px rgba(0,0,0,0.85), 0 0 ${Math.round(palette.glowStrength * 1.3)}px ${palette.glowColor}99`
+                            : '0 4px 16px rgba(0,0,0,0.85)',
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      {capLines.map((ln, lIdx) => {
+                        const toks = ln.split(/\s+/).filter(Boolean);
+                        return (
+                          <React.Fragment key={`cc-${lIdx}`}>
+                            {lIdx > 0 && <br />}
+                            {toks.map((tok, tIdx) => {
+                              const isImp = tokenIsImportant(tok, activeImpWords);
+                              return (
+                                <React.Fragment key={`cct-${lIdx}-${tIdx}`}>
+                                  {tIdx > 0 && ' '}
+                                  {isImp ? (
+                                    <span style={{ color: importantHighlightColor }}>
+                                      <DualScriptText
+                                        text={tok}
+                                        bengaliFont={sceneFont}
+                                        englishFont={sceneEnglishFont}
+                                      />
+                                    </span>
+                                  ) : (
+                                    <DualScriptText
+                                      text={tok}
+                                      bengaliFont={sceneFont}
+                                      englishFont={sceneEnglishFont}
+                                    />
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+
+              {/* Compact non-intrusive quick photo upload chip when Claude requested custom photography */}
+              {onUploadSlotImage &&
+                (() => {
+                  const missingSlotIdx = (activeScene.slots || []).findIndex(
+                    (sl) => sl.needsCustomPng && !sl.customImageDataUrl
+                  );
+                  if (missingSlotIdx < 0) return null;
+                  return (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        right: `${Math.max(18, canonical.w - (boxRect.x + boxRect.w) + 12)}px`,
+                        top: `${Math.max(24, boxRect.y + boxRect.h - 68)}px`,
+                        zIndex: 28,
+                        pointerEvents: 'auto',
+                      }}
+                    >
+                      <label
+                        onPointerDown={(e) => e.stopPropagation()}
+                        style={{
+                          background: 'rgba(9, 14, 26, 0.86)',
+                          border: `2px solid ${sceneAccent}`,
+                          color: '#ffffff',
+                          borderRadius: '14px',
+                          padding: '8px 14px',
+                          fontSize: '20px',
+                          fontWeight: 700,
+                          fontFamily: `"${sceneFont}", sans-serif`,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          cursor: 'pointer',
+                          boxShadow: '0 8px 20px rgba(0,0,0,0.45)',
+                        }}
+                      >
+                        <ImagePlus style={{ width: 22, height: 22, color: sceneAccent }} />
+                        <span>Add Custom Photo #{missingSlotIdx + 1}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/webp,image/jpeg"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              onUploadSlotImage(activeSceneIndex, missingSlotIdx, file);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  );
+                })()}
+            </>
           ) : (
             <div
+              key={`card-box-${activeScene.id}-${activeSceneIndex}`}
               style={{
                 position: 'absolute',
                 left: `${boxRect.x}px`,
@@ -1401,6 +1717,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                   : is3dLayout
                   ? `4px 5px 0 ${outerDepthHex}, 0 22px 46px rgba(0, 0, 0, 0.48), inset 0 1.5px 0 rgba(255, 255, 255, 0.22)`
                   : `0 20px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08)`,
+                animation: getSceneTransitionCss(activeScene.transition, isPlaying),
               }}
             >
             {/* Accent Top Bar (hidden in floating clear) */}
@@ -1532,6 +1849,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                   width: `${layout.headerIcon.sizePx}px`,
                   height: `${layout.headerIcon.sizePx}px`,
                   objectFit: 'contain',
+                  animation: getIconMotionCss(activeScene.iconMotion || 'pop_bounce', true),
                 }}
               />
             )}
@@ -1619,7 +1937,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             {layout.donutGauge &&
               (() => {
                 const dg = layout.donutGauge;
-                const visible = currentTime >= dg.revealAtSec - 0.05;
+                const visible = currentTime >= dg.revealAtSec - 0.03;
                 const midR = Math.max(12, (dg.outerR + dg.innerR) / 2);
                 const strokeW = Math.max(8, dg.outerR - dg.innerR);
                 const circ = 2 * Math.PI * midR;
@@ -1657,7 +1975,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                           strokeLinecap="round"
                           strokeDasharray={`${visible ? targetDash : 8} ${circ}`}
                           style={{
-                            transition: 'stroke-dasharray 540ms cubic-bezier(0.22, 1, 0.36, 1)',
+                            transition: 'stroke-dasharray 85ms cubic-bezier(0.22, 1, 0.36, 1)',
                           }}
                         />
                       </svg>
@@ -1690,7 +2008,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                         strokeLinecap="round"
                         strokeDasharray={`${visible ? targetDash : 8} ${circ}`}
                         style={{
-                          transition: 'stroke-dasharray 540ms cubic-bezier(0.22, 1, 0.36, 1)',
+                          transition: 'stroke-dasharray 85ms cubic-bezier(0.22, 1, 0.36, 1)',
                         }}
                       />
                     </svg>
@@ -1713,27 +2031,29 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                     >
                       {dg.percent}%
                     </div>
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: `${dg.labelPos.x - boxRect.x - dg.labelPos.maxW / 2}px`,
-                        top: `${dg.labelPos.y - boxRect.y}px`,
-                        width: `${dg.labelPos.maxW}px`,
-                        transform: 'translateY(-50%)',
-                        textAlign: 'center',
-                        fontSize: `${dg.labelPos.fontSize}px`,
-                        fontFamily: `"${sceneFont}", sans-serif`,
-                        fontWeight: 700,
-                        color: palette.titleColor,
-                        lineHeight: 1.18,
-                      }}
-                    >
-                      <DualScriptText
-                        text={dg.labelPos.fittedText || dg.labelText}
-                        bengaliFont={sceneFont}
-                        englishFont={sceneEnglishFont}
-                      />
-                    </div>
+                    {Boolean(dg.labelPos.fittedText || dg.labelText) && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: `${dg.labelPos.x - boxRect.x - dg.labelPos.maxW / 2}px`,
+                          top: `${dg.labelPos.y - boxRect.y}px`,
+                          width: `${dg.labelPos.maxW}px`,
+                          transform: 'translateY(-50%)',
+                          textAlign: 'center',
+                          fontSize: `${dg.labelPos.fontSize}px`,
+                          fontFamily: `"${sceneFont}", sans-serif`,
+                          fontWeight: 700,
+                          color: palette.titleColor,
+                          lineHeight: 1.18,
+                        }}
+                      >
+                        <DualScriptText
+                          text={dg.labelPos.fittedText || dg.labelText}
+                          bengaliFont={sceneFont}
+                          englishFont={sceneEnglishFont}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -1742,29 +2062,31 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             {layout.statBar &&
               (() => {
                 const sb = layout.statBar;
-                const visible = currentTime >= sb.revealAtSec - 0.05;
+                const visible = currentTime >= sb.revealAtSec - 0.03;
                 return (
                   <div>
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: `${sb.labelPos.x - boxRect.x}px`,
-                        top: `${sb.labelPos.y - boxRect.y}px`,
-                        width: `${sb.labelPos.maxW}px`,
-                        transform: 'translateY(-50%)',
-                        fontSize: `${sb.labelPos.fontSize}px`,
-                        fontFamily: `"${sceneFont}", sans-serif`,
-                        fontWeight: 700,
-                        color: palette.titleColor,
-                        lineHeight: 1.16,
-                      }}
-                    >
-                      <DualScriptText
-                        text={sb.labelPos.fittedText || sb.labelText}
-                        bengaliFont={sceneFont}
-                        englishFont={sceneEnglishFont}
-                      />
-                    </div>
+                    {Boolean(sb.labelPos.fittedText || sb.labelText) && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: `${sb.labelPos.x - boxRect.x}px`,
+                          top: `${sb.labelPos.y - boxRect.y}px`,
+                          width: `${sb.labelPos.maxW}px`,
+                          transform: 'translateY(-50%)',
+                          fontSize: `${sb.labelPos.fontSize}px`,
+                          fontFamily: `"${sceneFont}", sans-serif`,
+                          fontWeight: 700,
+                          color: palette.titleColor,
+                          lineHeight: 1.16,
+                        }}
+                      >
+                        <DualScriptText
+                          text={sb.labelPos.fittedText || sb.labelText}
+                          bengaliFont={sceneFont}
+                          englishFont={sceneEnglishFont}
+                        />
+                      </div>
+                    )}
                     <div
                       key={`pct-${activeScene.id}-${visible ? 'on' : 'off'}`}
                       style={{
@@ -1785,7 +2107,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                           transformOrigin: 'right center',
                           animation:
                             visible && director.autoKineticZoom
-                              ? 'meZoomSettle 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
+                              ? 'meZoomSettle 65ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
                               : undefined,
                         }}
                       >
@@ -1819,7 +2141,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                           boxShadow: is3dLayout
                             ? `inset 0 2px 0 rgba(255, 255, 255, 0.45), inset 0 -3px 0 ${accentDepthHex}`
                             : undefined,
-                          transition: 'width 480ms cubic-bezier(0.22, 1, 0.36, 1)',
+                          transition: 'width 85ms cubic-bezier(0.22, 1, 0.36, 1)',
                         }}
                       />
                     </div>
@@ -1887,7 +2209,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                 />
                 {layout.stepperMeta.steps.map((st) => {
                   const stepSlot = layout.slots[st.slotIndex];
-                  const revealed = stepSlot ? currentTime >= stepSlot.revealAtSec - 0.08 : true;
+                  const revealed = stepSlot ? currentTime >= stepSlot.revealAtSec - 0.03 : true;
                   return (
                     <div
                       key={`step-${st.stepNumber}`}
@@ -1912,7 +2234,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                         fontFamily: `"${sceneEnglishFont}", monospace`,
                         opacity: revealed ? 1 : 0,
                         transform: revealed ? 'scale(1)' : 'scale(0.5)',
-                        transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease',
+                        transition: 'transform 65ms cubic-bezier(0.22, 1, 0.36, 1), opacity 50ms ease',
                         pointerEvents: 'none',
                         zIndex: 3,
                       }}
@@ -1991,11 +2313,11 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
               <div>
                 {layout.pyramidMeta.tiers.map((t) => {
                   const slotItem = layout.slots[t.slotIndex];
-                  const revealed = slotItem ? currentTime >= slotItem.revealAtSec - 0.08 : true;
-                  const bW = 34;
-                  const bH = 22;
-                  const bCx = t.x - boxRect.x + 24;
-                  const bCy = Math.round(t.y - boxRect.y + t.h / 2);
+                  const revealed = slotItem ? currentTime >= slotItem.revealAtSec - 0.03 : true;
+                  const bW = 30;
+                  const bH = 18;
+                  const bCx = t.x - boxRect.x + 19;
+                  const bCy = t.y - boxRect.y + 13;
                   return (
                     <div
                       key={`pyr-tier-${t.tierIndex}`}
@@ -2017,7 +2339,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                         color: importantHighlightColor,
                         opacity: revealed ? 1 : 0,
                         transform: revealed ? 'scale(1)' : 'scale(0.6)',
-                        transition: 'transform 240ms ease, opacity 200ms ease',
+                        transition: 'transform 65ms ease, opacity 50ms ease',
                         pointerEvents: 'none',
                         zIndex: 3,
                       }}
@@ -2071,11 +2393,11 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
               <div>
                 {layout.funnelMeta.stages.map((st) => {
                   const slotItem = layout.slots[st.slotIndex];
-                  const revealed = slotItem ? currentTime >= slotItem.revealAtSec - 0.08 : true;
-                  const bW = 32;
-                  const bH = 20;
-                  const bCx = st.x - boxRect.x + 22;
-                  const bCy = Math.round(st.y - boxRect.y + st.h / 2);
+                  const revealed = slotItem ? currentTime >= slotItem.revealAtSec - 0.03 : true;
+                  const bW = 30;
+                  const bH = 18;
+                  const bCx = st.x - boxRect.x + 19;
+                  const bCy = st.y - boxRect.y + 13;
                   const stNumStr = String(st.stageIndex + 1).padStart(2, '0');
                   return (
                     <div
@@ -2098,7 +2420,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                         color: importantHighlightColor,
                         opacity: revealed ? 1 : 0,
                         transform: revealed ? 'scale(1)' : 'scale(0.6)',
-                        transition: 'transform 240ms ease, opacity 200ms ease',
+                        transition: 'transform 65ms ease, opacity 50ms ease',
                         pointerEvents: 'none',
                         zIndex: 3,
                       }}
@@ -2173,29 +2495,31 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             {layout.progressMeter &&
               (() => {
                 const pm = layout.progressMeter;
-                const visible = currentTime >= pm.revealAtSec - 0.05;
+                const visible = currentTime >= pm.revealAtSec - 0.03;
                 return (
                   <div>
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: `${pm.labelPos.x - boxRect.x}px`,
-                        top: `${pm.labelPos.y - boxRect.y}px`,
-                        width: `${pm.labelPos.maxW}px`,
-                        transform: 'translateY(-50%)',
-                        fontSize: `${pm.labelPos.fontSize}px`,
-                        fontFamily: `"${sceneFont}", sans-serif`,
-                        fontWeight: 700,
-                        color: palette.titleColor,
-                        lineHeight: 1.16,
-                      }}
-                    >
-                      <DualScriptText
-                        text={pm.labelPos.fittedText || pm.labelText}
-                        bengaliFont={sceneFont}
-                        englishFont={sceneEnglishFont}
-                      />
-                    </div>
+                    {Boolean(pm.labelPos.fittedText || pm.labelText) && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: `${pm.labelPos.x - boxRect.x}px`,
+                          top: `${pm.labelPos.y - boxRect.y}px`,
+                          width: `${pm.labelPos.maxW}px`,
+                          transform: 'translateY(-50%)',
+                          fontSize: `${pm.labelPos.fontSize}px`,
+                          fontFamily: `"${sceneFont}", sans-serif`,
+                          fontWeight: 700,
+                          color: palette.titleColor,
+                          lineHeight: 1.16,
+                        }}
+                      >
+                        <DualScriptText
+                          text={pm.labelPos.fittedText || pm.labelText}
+                          bengaliFont={sceneFont}
+                          englishFont={sceneEnglishFont}
+                        />
+                      </div>
+                    )}
                     <div
                       key={`pm-pct-${activeScene.id}-${visible ? 'on' : 'off'}`}
                       style={{
@@ -2216,7 +2540,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                           transformOrigin: 'right center',
                           animation:
                             visible && director.autoKineticZoom
-                              ? 'meZoomSettle 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
+                              ? 'meZoomSettle 65ms cubic-bezier(0.22, 1, 0.36, 1) forwards'
                               : undefined,
                         }}
                       >
@@ -2250,7 +2574,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                           boxShadow: is3dLayout
                             ? `inset 0 2px 0 rgba(255, 255, 255, 0.45), inset 0 -3px 0 ${accentDepthHex}`
                             : undefined,
-                          transition: 'width 480ms cubic-bezier(0.22, 1, 0.36, 1)',
+                          transition: 'width 85ms cubic-bezier(0.22, 1, 0.36, 1)',
                         }}
                       />
                     </div>
@@ -2260,7 +2584,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
 
             {/* Animated Connectors (Arrows, VS, Math Operators) */}
             {layout.connectors.map((conn) => {
-              const revealed = currentTime >= conn.revealAtSec - 0.08;
+              const revealed = currentTime >= conn.revealAtSec - 0.03;
               return (
                 <img
                   key={`${conn.id}-${revealed ? 'on' : 'off'}`}
@@ -2276,8 +2600,8 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                     objectFit: 'contain',
                     opacity: revealed ? 1 : 0,
                     pointerEvents: 'none',
-                    transform: revealed ? 'scale(1)' : 'scale(0.65)',
-                    animation: revealed ? 'meIconPop 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards' : undefined,
+                    transform: revealed ? 'scale(1)' : 'scale(0.35)',
+                    animation: revealed ? 'meIconPop 60ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards' : undefined,
                   }}
                 />
               );
@@ -2285,11 +2609,15 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
 
             {/* Visual Slots (Cards, SVG/PNG Icons, Dual-Script Labels with Instant Word-Synced Reveal & Hold) */}
             {layout.slots.map((item, sIdx) => {
-              const revealed = currentTime >= item.revealAtSec - 0.08;
+              const revealed = currentTime >= item.revealAtSec - 0.03;
               const iconSrc = item.slot.customImageDataUrl || getExplainerIconUrl(item.iconId);
               const isShowcaseScene = activeScene.template === 'image_showcase';
               const showLabel =
-                !(activeScene.template === 'headline' && sIdx === 0) &&
+                !(
+                  activeScene.template === 'headline' &&
+                  sIdx === 0 &&
+                  (item.slot.label || '').trim() === (activeScene.title || '').trim()
+                ) &&
                 !(
                   isShowcaseScene &&
                   sIdx === 0 &&
@@ -2319,7 +2647,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
               const isDuelBattle = activeScene.template === 'versus_battle';
               const isStepperScene = activeScene.template === 'progressive_stepper';
               const latestRevealedIdx = layout.slots.reduce((latest, s, idx) => {
-                return currentTime >= s.revealAtSec - 0.08 ? idx : latest;
+                return currentTime >= s.revealAtSec - 0.03 ? idx : latest;
               }, -1);
               const isStepSpotlight = isStepperScene && sIdx === latestRevealedIdx;
               const isStepDimmed = isStepperScene && latestRevealedIdx > -1 && sIdx < latestRevealedIdx;
@@ -2346,17 +2674,12 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                 : isPunchSlot || isStepSpotlight
                 ? hexToRgbaCss(sceneAccent, 0.58, `${sceneAccent}94`)
                 : hexToRgbaCss(sceneBorder, 0.28, 'rgba(255, 255, 255, 0.18)');
-              const showLeftStrip =
-                !isTransparent &&
-                !layout.isBeforeAfter &&
-                !isShowcaseScene &&
-                !isDuelBattle &&
-                (item.cardRect.w >= item.cardRect.h * 1.15 || item.cardRect.h >= 84);
+              const showLeftStrip = false;
               const haloSize = Math.round(item.iconPos.sizePx + 20);
-              const showCircularHalo = !isTransparent && !mf && !hasCustomImg && !isShowcaseScene;
+              const showCircularHalo = false;
               const cardEnterCss = revealed
                 ? getEnterAnimCss(slotEnterAnim, isPunchSlot, director.autoKineticZoom) ||
-                  'meSoftSettle 300ms ease-out forwards'
+                  'meSoftSettle 50ms ease-out forwards'
                 : undefined;
 
               return (
@@ -2414,8 +2737,8 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                     </div>
                   )}
 
-                  {/* Template Media Placeholder / Large Photo Showcase Frame */}
-                  {mf && (mf.isLarge || isPlaceholderFrame) && (
+                  {/* Template Media Placeholder / Large Hero Showcase Frame */}
+                  {mf && (isPlaceholderFrame || (isShowcaseScene && sIdx === 0 && mf.isLarge)) && (
                     <div
                       key={`mf-${activeScene.id}-${item.slot.id || sIdx}-${revealed ? 'on' : 'off'}`}
                       style={{
@@ -2479,23 +2802,23 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                     draggable={false}
                     style={{
                       position: 'absolute',
-                      left: `${item.iconPos.cx - boxRect.x - mediaW / 2}px`,
-                      top: `${item.iconPos.cy - boxRect.y - mediaH / 2}px`,
-                      width: `${mediaW}px`,
-                      height: `${mediaH}px`,
-                      objectFit: 'contain',
-                      borderRadius: hasCustomImg && mf?.isLarge ? `${Math.max(10, mf.r - 6)}px` : undefined,
-                      filter:
-                        hasCustomImg && mf?.isLarge
-                          ? 'drop-shadow(0 12px 28px rgba(0, 0, 0, 0.45))'
-                          : undefined,
+                      left: hasCustomImg
+                        ? `${item.cardRect.x - boxRect.x + 2}px`
+                        : `${item.iconPos.cx - boxRect.x - item.iconPos.sizePx / 2}px`,
+                      top: hasCustomImg
+                        ? `${item.cardRect.y - boxRect.y + 2}px`
+                        : `${item.iconPos.cy - boxRect.y - item.iconPos.sizePx / 2}px`,
+                      width: `${hasCustomImg ? Math.max(24, item.cardRect.w - 4) : item.iconPos.sizePx}px`,
+                      height: `${hasCustomImg ? Math.max(24, item.cardRect.h - 4) : item.iconPos.sizePx}px`,
+                      objectFit: hasCustomImg ? 'cover' : 'contain',
+                      borderRadius: hasCustomImg ? `${Math.max(4, item.cardRect.r - 2)}px` : undefined,
                       opacity: isPlaceholderFrame && mf?.isLarge ? 0.85 : 1,
                       animation: getIconMotionCss(slotIconMotion, revealed),
                     }}
                   />
 
                   {/* Large Placeholder Upload Guidance Note inside dashed template frame */}
-                  {isPlaceholderFrame && mf && mf.isLarge && mf.w >= 180 && mf.h >= 130 && (
+                  {isPlaceholderFrame && mf && mf.isLarge && mf.w >= 240 && mf.h >= 190 && (
                     <div
                       style={{
                         position: 'absolute',
@@ -2579,7 +2902,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                             item.labelPos.align === 'center' ? 'center center' : 'left center',
                           animation: revealed
                             ? getEnterAnimCss(slotEnterAnim, isPunchSlot, director.autoKineticZoom) ||
-                              'meSoftSettle 300ms ease-out forwards'
+                              'meSoftSettle 50ms ease-out forwards'
                             : undefined,
                         }}
                       >
@@ -2605,7 +2928,9 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                         lineHeight: 1.15,
                         color: palette.subTextColor,
                         textAlign: item.sublabelPos.align,
-                        animation: revealed ? 'meEnterSlideUp 320ms ease-out forwards' : undefined,
+                        textShadow: combinedTextShadow,
+                        ...textStrokeStyle,
+                        animation: revealed ? 'meEnterSlideUp 55ms cubic-bezier(0.16, 1, 0.3, 1) forwards' : undefined,
                       }}
                     >
                       <DualScriptText
@@ -2636,6 +2961,43 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             <p className="text-[10px] text-slate-300 leading-snug">
               Select your 3D, Smart Mix / Kinetic Text &amp; Green Screen options first, then click Generate.
             </p>
+            {onToggleClaudeMode && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2 py-1"
+              >
+                <label
+                  className={`inline-flex items-center gap-1 cursor-pointer select-none px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors ${
+                    !isClaudeMode
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/45'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!isClaudeMode}
+                    onChange={() => onToggleClaudeMode(false)}
+                    className="w-3 h-3 rounded accent-emerald-400 cursor-pointer shrink-0"
+                  />
+                  <span>Explainer</span>
+                </label>
+                <label
+                  className={`inline-flex items-center gap-1 cursor-pointer select-none px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors ${
+                    isClaudeMode
+                      ? 'bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/45'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isClaudeMode}
+                    onChange={() => onToggleClaudeMode(true)}
+                    className="w-3 h-3 rounded accent-fuchsia-400 cursor-pointer shrink-0"
+                  />
+                  <span>Motion Graphics</span>
+                </label>
+              </div>
+            )}
             {onGeneratePlan && (
               <button
                 type="button"
@@ -2647,7 +3009,11 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
                 className="w-full py-1.5 px-3 rounded-lg bg-[#00f5d4] hover:brightness-110 text-slate-950 text-[11px] font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-sm"
               >
                 <RotateCw className="w-3 h-3" />
-                <span>Generate AI Motion Graphics ({explainerRate.toFixed(2)} Credits)</span>
+                <span>
+                  {isClaudeMode
+                    ? `Generate Motion Graphics (~${explainerRate.toFixed(2)} Credits)`
+                    : `Generate Explainer (${explainerRate.toFixed(2)} Credits)`}
+                </span>
               </button>
             )}
           </div>

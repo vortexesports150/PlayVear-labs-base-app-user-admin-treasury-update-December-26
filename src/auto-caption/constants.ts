@@ -17,6 +17,7 @@ export const DEFAULT_MOTION_EXPLAINER_DIRECTOR: MotionExplainerAutoDirectorConfi
   selectiveMixMode: false,
   use3dLayouts: false,
   lockStaticPresenter: false,
+  claudeCodedMotion: true,
 };
 
 export const BENGALI_FONTS: FontOption[] = [

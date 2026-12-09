@@ -181,7 +181,8 @@ export function buildWordTimestampsFromCartesia(
 export function alignTimedWordsToScript(
   timedWords: RawTimedWord[],
   scriptText: string,
-  totalDuration?: number
+  totalDuration?: number,
+  options?: { dropUnmatchedRefWords?: boolean }
 ): Array<{ id: string; word: string; start: number; end: number }> {
   const cleanTimed = timedWords
     .filter((w) => w && typeof w.word === 'string' && !PURE_PUNCT_RE.test(w.word.trim()))
@@ -369,12 +370,14 @@ export function alignTimedWordsToScript(
     }));
   }
 
-  // Fill any unanchored (skipped) ref words proportionally in surrounding gaps
+  // Fill any unanchored (skipped) ref words proportionally in surrounding gaps,
+  // or drop them cleanly when aligning a trimmed/cut video where words were deleted.
   const audioMaxEnd =
     typeof totalDuration === 'number' && totalDuration > 0.3
       ? Math.max(totalDuration, cleanTimed[N - 1].end)
       : cleanTimed[N - 1].end;
   const audioMinStart = cleanTimed[0].start;
+  const dropDeleted = Boolean(options?.dropUnmatchedRefWords);
 
   let j = 0;
   while (j < M) {
@@ -386,11 +389,25 @@ export function alignTimedWordsToScript(
     while (j < M && spans[j] === null) j++;
     const gapEndIdx = j; // exclusive
 
-    const prevEnd = gapStartIdx > 0 && spans[gapStartIdx - 1] ? spans[gapStartIdx - 1]!.end : Math.max(0, audioMinStart - 0.05);
-    const nextStart = gapEndIdx < M && spans[gapEndIdx] ? spans[gapEndIdx]!.start : audioMaxEnd;
+    const prevEnd =
+      gapStartIdx > 0 && spans[gapStartIdx - 1]
+        ? spans[gapStartIdx - 1]!.end
+        : Math.max(0, audioMinStart - 0.05);
+    const nextStart =
+      gapEndIdx < M && spans[gapEndIdx] ? spans[gapEndIdx]!.start : audioMaxEnd;
 
     const count = gapEndIdx - gapStartIdx;
-    const avail = Math.max(count * 0.08, nextStart - prevEnd);
+    const rawGap = Math.max(0, nextStart - prevEnd);
+
+    if (
+      dropDeleted &&
+      (gapStartIdx === 0 || gapEndIdx === M || rawGap < count * 0.25)
+    ) {
+      // Leave spans[gapStartIdx..gapEndIdx-1] as null so deleted/trimmed words are omitted cleanly
+      continue;
+    }
+
+    const avail = Math.max(count * 0.08, rawGap);
     const weights = [];
     let wSum = 0;
     for (let k = gapStartIdx; k < gapEndIdx; k++) {
@@ -410,18 +427,21 @@ export function alignTimedWordsToScript(
 
   // Enforce clean monotonic timestamps within [0, audioMaxEnd]
   let prevEndClamp = 0;
-  return refWords.map((word, idx) => {
-    const raw = spans[idx] || { start: prevEndClamp, end: prevEndClamp + 0.2 };
+  const output: Array<{ id: string; word: string; start: number; end: number }> = [];
+  refWords.forEach((word, idx) => {
+    const raw = spans[idx];
+    if (!raw) return;
     let start = Math.max(prevEndClamp, Math.min(raw.start, audioMaxEnd - 0.06));
     let end = Math.max(start + 0.06, Math.min(raw.end, audioMaxEnd));
     start = Math.round(start * 100) / 100;
     end = Math.round(Math.max(start + 0.05, end) * 100) / 100;
     prevEndClamp = end;
-    return {
-      id: `w_${idx}`,
+    output.push({
+      id: `w_${output.length}`,
       word,
       start,
       end,
-    };
+    });
   });
+  return output;
 }

@@ -10,6 +10,7 @@ import {
 import {
   ACCESS_PASS_PLANS,
   AccessPassStatus,
+  getLiveUserCreditsFromServer,
   getPlanTierRank,
   PaidAccessPassPlanId,
   purchaseAccessPassWithCredits,
@@ -85,23 +86,31 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
   const [purchasingPlan, setPurchasingPlan] = useState<PaidAccessPassPlanId | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  React.useEffect(() => {
+    if (isOpen && userId) {
+      void getLiveUserCreditsFromServer(userId);
+    }
+  }, [isOpen, userId]);
+
   if (!isOpen) return null;
 
   const handlePurchase = async (planId: PaidAccessPassPlanId) => {
     const plan = ACCESS_PASS_PLANS[planId];
     if (!userId || purchasingPlan) return;
 
-    if (userCredits < plan.offerCredits) {
-      setFeedback({
-        type: 'error',
-        message: `Need ${plan.offerCredits} Credits (${userCredits.toFixed(2)} Credits available). Minimum top-up is 100 Credits.`,
-      });
-      return;
-    }
-
     setPurchasingPlan(planId);
     setFeedback(null);
     try {
+      const liveCheck = await getLiveUserCreditsFromServer(userId);
+      const effectiveCredits = liveCheck.ok ? liveCheck.credits : userCredits;
+      if (liveCheck.ok && liveCheck.credits < plan.offerCredits) {
+        setFeedback({
+          type: 'error',
+          message: `Need ${plan.offerCredits} Credits (${effectiveCredits.toFixed(2)} Credits available). Minimum top-up is 100 Credits.`,
+        });
+        return;
+      }
+
       const res = await purchaseAccessPassWithCredits(userId, planId);
       if (res.success) {
         const expText = res.expiresAt

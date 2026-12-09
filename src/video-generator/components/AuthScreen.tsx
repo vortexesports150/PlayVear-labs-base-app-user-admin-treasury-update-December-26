@@ -46,8 +46,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         try {
           localStorage.setItem('playvear_google_user', JSON.stringify({
             uid: firebaseUser.uid,
+            name: user.name,
+            email: firebaseUser.email || '',
+            avatar: user.photoUrl,
             displayName: firebaseUser.displayName,
-            email: firebaseUser.email,
             photoURL: firebaseUser.photoURL,
           }));
         } catch {}

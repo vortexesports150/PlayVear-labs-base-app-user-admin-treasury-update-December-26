@@ -10,6 +10,7 @@ import {
   MotionExplainerIconMotion,
   MotionExplainerPipCorner,
   MotionExplainerPlan,
+  MotionExplainerPlanBilling,
   MotionExplainerPresenterAnim,
   MotionExplainerScene,
   MotionExplainerSceneKind,
@@ -17,11 +18,16 @@ import {
   MotionExplainerSlot,
   MotionExplainerTemplate,
   MotionExplainerTheme,
+  MotionExplainerTransition,
   PreviousExplainerPlanHint,
   WordItem,
 } from '../types';
 import { ENGLISH_FONT_KEYS, MOTION_EXPLAINER_DYNAMIC_PALETTES } from '../constants';
 import {
+  CLAUDE_SONNET_PROFIT_MARGIN,
+  CREDITS_PER_USD,
+  EXPLAINER_GEMINI_COST_CREDITS,
+  EXPLAINER_GEMINI_CREDITS,
   inferContextualLayout3d,
   resolveExplainerDirectorConfig,
 } from '../utils/motionExplainerLayout';
@@ -31,6 +37,8 @@ import {
   findFallbackIconId,
   sanitizeExplainerIconId,
 } from '../motionExplainerCatalog';
+import { sanitizeCodedSceneHtml } from '../utils/codedMotionSanitizer';
+import { computeBoxRect, getCanonicalCanvasSize } from '../utils/motionExplainerLayout';
 
 const ALLOWED_FONTS: BengaliFontKey[] = [
   'Hind Siliguri',
@@ -150,6 +158,15 @@ const ALLOWED_CAPTION_OUT_ANIMS: MotionExplainerCaptionOutAnim[] = [
   'blur_out',
 ];
 
+const ALLOWED_TRANSITIONS: MotionExplainerTransition[] = [
+  'none',
+  'cross_dissolve',
+  'zoom_through',
+  'whip_pan',
+  'flash_cut',
+  'glitch',
+];
+
 const cleanSecretKey = (raw?: string): string =>
   (raw || '').trim().replace(/^["']|["']$/g, '').trim();
 
@@ -253,6 +270,9 @@ interface RawExplainerScene {
   shotMode?: string;
   pipCorner?: string;
   presenterZoom?: number;
+  transition?: string;
+  codedSceneHtml?: string;
+  claudeDesignNotes?: string;
 }
 
 interface RawNamedEntity {
@@ -715,7 +735,7 @@ function alignSlotRevealToSpokenWord(params: {
     minStartSec,
   } = params;
 
-  const maxReveal = Math.max(sceneStart, sceneEnd - 0.18);
+  const maxReveal = Math.max(sceneStart, sceneEnd - 0.08);
   const clampReveal = (val: number) =>
     Number(Math.max(sceneStart, Math.min(maxReveal, val)).toFixed(2));
 
@@ -725,12 +745,22 @@ function alignSlotRevealToSpokenWord(params: {
     if (!text) return;
     for (const part of text.split(/\s+/)) {
       const tok = normalizeSyncToken(part);
-      if (tok.length >= 2 && !SYNC_STOPWORDS.has(tok) && !dest.includes(tok)) {
+      if (tok.length >= 1 && !SYNC_STOPWORDS.has(tok) && !dest.includes(tok)) {
         dest.push(tok);
       }
     }
   };
   pushOrdered(labelTokens, label);
+  if (labelTokens.length === 0 && label) {
+    for (const part of label.split(/\s+/)) {
+      const tok = normalizeSyncToken(part);
+      if (tok && !destIncludes(labelTokens, tok)) labelTokens.push(tok);
+    }
+  }
+
+  function destIncludes(arr: string[], t: string) {
+    return arr.includes(t);
+  }
 
   const visualTokens: string[] = [];
   pushOrdered(visualTokens, customWord);
@@ -741,7 +771,7 @@ function alignSlotRevealToSpokenWord(params: {
   const allTargets = Array.from(new Set([...labelTokens, ...visualTokens]));
 
   const nearbyWords = allWords.filter(
-    (w) => (Number(w.end) || 0) >= sceneStart - 0.45 && (Number(w.start) || 0) <= sceneEnd + 0.2
+    (w) => (Number(w.end) || 0) >= sceneStart - 0.25 && (Number(w.start) || 0) <= sceneEnd + 0.15
   );
   const pool = nearbyWords.length > 0 ? nearbyWords : sceneWords;
 
@@ -764,7 +794,6 @@ function alignSlotRevealToSpokenWord(params: {
         const curTok = normalizeSyncToken(pool[idx + off].word);
         if (!curTok) continue;
         let tokBest = 0;
-        // Favor matching the leading token of the slot label right at the start of the window
         if (off === 0 && labelTokens.length > 0) {
           tokBest = Math.max(tokBest, tokensRootMatch(curTok, labelTokens[0]) * 1.45);
         }
@@ -780,9 +809,8 @@ function alignSlotRevealToSpokenWord(params: {
         }
       }
 
-      if (windowScore <= 0 || firstMatchedOffset !== 0) continue;
+      if (windowScore <= 0) continue;
 
-      // Strong chronological bias: prefer spoken occurrence at or after previous list slot
       if (wStart >= minGate - 0.04) {
         windowScore += 0.65;
       } else {
@@ -791,11 +819,11 @@ function alignSlotRevealToSpokenWord(params: {
 
       if (windowScore > bestScore) {
         bestScore = windowScore;
-        bestStart = wStart;
+        bestStart = Number(pool[idx + Math.max(0, firstMatchedOffset)].start);
       }
     }
 
-    if (bestStart !== null && bestScore >= 0.65) {
+    if (bestStart !== null && bestScore >= 0.55) {
       return clampReveal(bestStart);
     }
   }
@@ -901,7 +929,7 @@ function enforceStrictScriptText(params: {
     sceneWords,
     allWords,
     isOptional = false,
-    maxChars = 44,
+    maxChars = 160,
     maxFallbackWords = 4,
     avoidText = '',
   } = params;
@@ -993,6 +1021,434 @@ function enforceStrictScriptText(params: {
   }
 
   return buildFallbackSlice();
+}
+
+function getTemplateVisibleSlotBounds(tpl: MotionExplainerTemplate): { min: number; max: number } {
+  switch (tpl) {
+    case 'quote_card':
+      return { min: 1, max: 1 };
+    case 'comparison':
+    case 'before_after':
+    case 'versus_battle':
+      return { min: 2, max: 2 };
+    case 'qa_callout':
+    case 'stat_highlight':
+    case 'donut_gauge':
+    case 'progress_meter':
+      return { min: 1, max: 2 };
+    case 'headline':
+    case 'image_showcase':
+      return { min: 0, max: 3 };
+    case 'cycle_loop':
+      return { min: 3, max: 4 };
+    case 'mind_map':
+    case 'pyramid':
+    case 'funnel':
+    case 'hub_spoke':
+    case 'matrix_2x2':
+    case 'flowchart':
+    case 'formula':
+      return { min: 2, max: 4 };
+    case 'numbered_list':
+    case 'timeline':
+    case 'progressive_stepper':
+    default:
+      return { min: 1, max: 6 };
+  }
+}
+
+function splitGroupIntoBeats(wordsSlice: WordItem[], groupSize = 3): WordItem[][] {
+  if (wordsSlice.length === 0) return [];
+  if (wordsSlice.length <= groupSize + 1) return [wordsSlice];
+  const groups: WordItem[][] = [];
+  for (let i = 0; i < wordsSlice.length; i += groupSize) {
+    groups.push(wordsSlice.slice(i, i + groupSize));
+  }
+  // Avoid orphaned 1-word final beat by merging into previous beat
+  if (groups.length >= 2 && groups[groups.length - 1].length === 1) {
+    const tail = groups.pop()!;
+    groups[groups.length - 1].push(...tail);
+  }
+  return groups;
+}
+
+function findTokenOverlapScore(slice: WordItem[], slot: MotionExplainerSlot): number {
+  const slotTokens = `${slot.label || ''} ${slot.customWord || ''} ${(slot.importantWords || []).join(' ')}`
+    .split(/\s+/)
+    .map(normalizeSyncToken)
+    .filter(Boolean);
+  if (slotTokens.length === 0) return 0;
+  let hits = 0;
+  for (const w of slice) {
+    const wt = normalizeSyncToken(w.word);
+    if (!wt) continue;
+    for (const st of slotTokens) {
+      if (wt === st || tokensRootMatch(wt, st) >= 0.75) {
+        hits++;
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+function reconcilePlanScenesWithTranscript(
+  inputScenes: MotionExplainerScene[],
+  cleanWords: WordItem[],
+  director: MotionExplainerAutoDirectorConfig,
+  totalDur: number
+): MotionExplainerScene[] {
+  if (cleanWords.length === 0 || inputScenes.length === 0) return inputScenes;
+
+  // 1. Ensure contiguous time boundaries spanning [0, totalDur]
+  const working: MotionExplainerScene[] = inputScenes.map((sc) => ({
+    ...sc,
+    slots: Array.isArray(sc.slots) ? sc.slots.map((sl) => ({ ...sl })) : [],
+  }));
+  working[0].start = 0;
+  for (let i = 0; i < working.length - 1; i++) {
+    const minNext = working[i].start + 0.4;
+    if (working[i + 1].start < minNext) {
+      working[i + 1].start = Number(minNext.toFixed(2));
+    }
+    working[i].end = Number(working[i + 1].start.toFixed(2));
+  }
+  working[working.length - 1].end = Number(
+    Math.max(working[working.length - 1].start + 0.45, totalDur).toFixed(2)
+  );
+
+  // 2. Assign every word to a single scene chronologically so ZERO words drop or duplicate
+  const assignWordsToScenes = (scenesList: MotionExplainerScene[]): WordItem[][] => {
+    const buckets: WordItem[][] = scenesList.map(() => []);
+    let sIdx = 0;
+    for (const w of cleanWords) {
+      const wMid = ((Number(w.start) || 0) + (Number(w.end) || Number(w.start) || 0)) / 2;
+      while (sIdx < scenesList.length - 1 && wMid >= scenesList[sIdx].end - 0.01) {
+        sIdx++;
+      }
+      buckets[sIdx].push(w);
+    }
+    return buckets;
+  };
+
+  let buckets = assignWordsToScenes(working);
+
+  // Split any overly dense scene (> 22 words on multi-slot or > 14 words on 2-slot) so all words fit clearly
+  const expandedScenes: MotionExplainerScene[] = [];
+  const multiCycle: MotionExplainerTemplate[] = [
+    'progressive_stepper',
+    'flowchart',
+    'timeline',
+    'mind_map',
+    'matrix_2x2',
+    'numbered_list',
+  ];
+  for (let i = 0; i < working.length; i++) {
+    const sc = working[i];
+    const scWords = buckets[i];
+    if (scWords.length === 0) {
+      // Absorb empty trailing/middle scene bounds into neighbor instead of rendering blank text
+      if (expandedScenes.length > 0) {
+        expandedScenes[expandedScenes.length - 1].end = sc.end;
+      } else if (i + 1 < working.length) {
+        working[i + 1].start = sc.start;
+      }
+      continue;
+    }
+
+    const bounds = getTemplateVisibleSlotBounds(sc.template);
+    const hasCodedHtml = Boolean(sc.codedSceneHtml && sc.codedSceneHtml.trim().length > 20);
+    const maxComfortWords =
+      sc.sceneKind === 'kinetic_caption' ? 18 : hasCodedHtml ? 30 : bounds.max <= 2 ? 15 : 24;
+
+    if (scWords.length > maxComfortWords) {
+      const chunksCount = Math.ceil(scWords.length / (sc.sceneKind === 'kinetic_caption' ? 12 : 16));
+      const perPart = Math.ceil(scWords.length / chunksCount);
+      for (let p = 0; p < chunksCount; p++) {
+        const partWords = scWords.slice(p * perPart, (p + 1) * perPart);
+        if (partWords.length === 0) continue;
+        const pStart = p === 0 ? sc.start : Number(partWords[0].start.toFixed(2));
+        const pEnd =
+          p === chunksCount - 1
+            ? sc.end
+            : Number(
+                Math.max(
+                  pStart + 0.6,
+                  Number(scWords[(p + 1) * perPart]?.start ?? partWords[partWords.length - 1].end)
+                ).toFixed(2)
+              );
+        const prevTpl = expandedScenes.length > 0 ? expandedScenes[expandedScenes.length - 1].template : sc.template;
+        let nextTpl = sc.template;
+        if (p > 0 && nextTpl === prevTpl) {
+          nextTpl = multiCycle[(i + p) % multiCycle.length];
+        }
+        expandedScenes.push({
+          ...sc,
+          id: `${sc.id}_p${p + 1}`,
+          template: nextTpl,
+          start: pStart,
+          end: pEnd,
+          codedSceneHtml: p === 0 ? sc.codedSceneHtml : undefined,
+          codedRenderMode: p === 0 && sc.codedSceneHtml ? 'html_svg' : 'template',
+          slots: p === 0 ? sc.slots : sc.slots.map((sl) => ({ ...sl })),
+        });
+      }
+    } else {
+      expandedScenes.push(sc);
+    }
+  }
+
+  if (expandedScenes.length === 0) return working;
+
+  // Re-close seams cleanly after any split/merge
+  expandedScenes[0].start = 0;
+  for (let i = 0; i < expandedScenes.length - 1; i++) {
+    expandedScenes[i + 1].start = Number(
+      Math.max(expandedScenes[i].start + 0.4, expandedScenes[i + 1].start).toFixed(2)
+    );
+    expandedScenes[i].end = expandedScenes[i + 1].start;
+  }
+  expandedScenes[expandedScenes.length - 1].end = Number(
+    Math.max(expandedScenes[expandedScenes.length - 1].start + 0.45, totalDur).toFixed(2)
+  );
+
+  buckets = assignWordsToScenes(expandedScenes);
+
+  // 3. Reconcile every scene so 100% of its spoken words appear verbatim in exact spoken sequence
+  for (let sIdx = 0; sIdx < expandedScenes.length; sIdx++) {
+    const sc = expandedScenes[sIdx];
+    const scWords = buckets[sIdx];
+    if (!scWords || scWords.length === 0) continue;
+
+    // Never keep invented or duplicated subtitle / statLabel
+    sc.subtitle = undefined;
+    sc.statLabel = undefined;
+
+    if (sc.sceneKind === 'kinetic_caption') {
+      const groups = splitGroupIntoBeats(scWords, 3);
+      sc.title = scWords
+        .slice(0, Math.min(4, scWords.length))
+        .map((w) => w.word)
+        .join(' ')
+        .trim();
+      sc.importantWords = extractImportantWords(scWords.map((w) => w.word).join(' '));
+      sc.slots = groups.map((grp, gIdx) => {
+        const lbl = grp.map((w) => w.word).join(' ').trim();
+        const imp = extractImportantWords(lbl);
+        return {
+          id: `kbeat_${sIdx}_${gIdx}`,
+          label: lbl,
+          iconId: 'svg_sparkle_burst',
+          importantWords: imp,
+          isImportant: imp.length > 0 || gIdx === 0,
+          revealAtSec: Number(Math.max(sc.start, Number(grp[0]?.start) || sc.start).toFixed(2)),
+        };
+      });
+      continue;
+    }
+
+    // Explainer scene: ensure template bounds fit word count
+    const oldSlots = sc.slots;
+    if (
+      (sc.template === 'stat_highlight' ||
+        sc.template === 'donut_gauge' ||
+        sc.template === 'progress_meter') &&
+      extractSpokenPercentFromWords(scWords) === null
+    ) {
+      sc.template = scWords.length >= 6 ? 'numbered_list' : 'headline';
+      sc.statPercent = undefined;
+    }
+
+    let bounds = getTemplateVisibleSlotBounds(sc.template);
+    if (scWords.length <= 2) {
+      sc.template = 'headline';
+      bounds = getTemplateVisibleSlotBounds('headline');
+    } else if (scWords.length - 1 < bounds.min) {
+      sc.template = scWords.length >= 4 ? 'comparison' : 'headline';
+      bounds = getTemplateVisibleSlotBounds(sc.template);
+    }
+
+    // Determine exact leading words for scene title
+    const minRemainingForMinSlots = Math.min(scWords.length - 1, bounds.min);
+    const maxTitleAllowed = Math.max(1, scWords.length - minRemainingForMinSlots);
+    let desiredTitleCount = Math.min(4, Math.max(2, Math.round(scWords.length * 0.28)));
+    if (sc.template === 'quote_card' || sc.template === 'headline') {
+      desiredTitleCount = Math.min(6, Math.max(2, Math.ceil(scWords.length * 0.45)));
+    }
+    const existingTitleTokens = normalizeScriptPhraseForMatch(sc.title).split(/\s+/).filter(Boolean);
+    if (existingTitleTokens.length >= 2 && existingTitleTokens.length <= 5) {
+      // If existing title matches the opening tokens of scWords cleanly, honor its exact word count
+      let prefixMatched = true;
+      for (let t = 0; t < Math.min(existingTitleTokens.length, scWords.length); t++) {
+        const wt = normalizeSyncToken(scWords[t].word);
+        const ct = normalizeSyncToken(existingTitleTokens[t]);
+        if (!wt || !ct || (wt !== ct && tokensRootMatch(wt, ct) < 0.85)) {
+          prefixMatched = false;
+          break;
+        }
+      }
+      if (prefixMatched) {
+        desiredTitleCount = existingTitleTokens.length;
+      }
+    }
+    const titleCount = Math.max(1, Math.min(maxTitleAllowed, desiredTitleCount));
+    const titleSlice = scWords.slice(0, titleCount);
+    sc.title = titleSlice.map((w) => w.word).join(' ').trim();
+    sc.importantWords = extractImportantWords(sc.title, sc.importantWords);
+
+    const remWords = scWords.slice(titleCount);
+    if (remWords.length === 0) {
+      sc.slots = [];
+      continue;
+    }
+
+    // Choose target visible slot count K within template bounds
+    const desiredFromRem =
+      oldSlots.length > 0
+        ? oldSlots.length
+        : Math.max(bounds.min, Math.ceil(remWords.length / 3));
+    const targetK = Math.max(
+      bounds.min,
+      Math.min(bounds.max, remWords.length, desiredFromRem)
+    );
+
+    // Partition remWords sequentially into targetK non-empty chunks, honoring LLM anchors when aligned
+    const boundaries: number[] = [0];
+    for (let s = 1; s < targetK; s++) {
+      const prevB = boundaries[s - 1];
+      const minB = prevB + 1;
+      const maxB = remWords.length - (targetK - s);
+      const evenB = Math.round((s * remWords.length) / targetK);
+      let chosenB = Math.max(minB, Math.min(maxB, evenB));
+
+      const anchorSlot = oldSlots[s];
+      if (anchorSlot?.label) {
+        const leadTok = normalizeSyncToken(anchorSlot.label.split(/\s+/)[0] || '');
+        if (leadTok) {
+          let bestAnchorIdx = -1;
+          let bestDist = Infinity;
+          for (let wi = minB; wi <= maxB; wi++) {
+            const wt = normalizeSyncToken(remWords[wi].word);
+            if (wt && (wt === leadTok || tokensRootMatch(wt, leadTok) >= 0.85)) {
+              const dist = Math.abs(wi - evenB);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestAnchorIdx = wi;
+              }
+            }
+          }
+          if (bestAnchorIdx >= minB && bestAnchorIdx <= maxB) {
+            chosenB = bestAnchorIdx;
+          }
+        }
+      }
+      boundaries.push(chosenB);
+    }
+    boundaries.push(remWords.length);
+
+    const usedOldSlotIndices = new Set<number>();
+    const newSlots: MotionExplainerSlot[] = [];
+
+    for (let s = 0; s < targetK; s++) {
+      const slice = remWords.slice(boundaries[s], boundaries[s + 1]);
+      if (slice.length === 0) continue;
+      const label = slice.map((w) => w.word).join(' ').trim();
+
+      // Match best unused LLM slot so custom icons, visualSubjectEn & keywords follow their spoken words
+      let bestOldIdx = -1;
+      let bestOverlap = -1;
+      for (let oi = 0; oi < oldSlots.length; oi++) {
+        if (usedOldSlotIndices.has(oi)) continue;
+        const scOv = findTokenOverlapScore(slice, oldSlots[oi]);
+        if (scOv > bestOverlap) {
+          bestOverlap = scOv;
+          bestOldIdx = oi;
+        }
+      }
+      if (bestOldIdx < 0 && s < oldSlots.length && !usedOldSlotIndices.has(s)) {
+        bestOldIdx = s;
+      }
+      if (bestOldIdx >= 0) usedOldSlotIndices.add(bestOldIdx);
+      const matchedOld = bestOldIdx >= 0 ? oldSlots[bestOldIdx] : undefined;
+
+      const visualHit = detectLargeVisualSubject(label);
+      const detectedSubject =
+        visualHit?.word ||
+        detectBrandOrProductWord(label) ||
+        matchedOld?.customWord;
+      const iconId = matchedOld?.iconId
+        ? sanitizeExplainerIconId(matchedOld.iconId)
+        : sanitizeExplainerIconId(
+            sc.template === 'numbered_list'
+              ? `svg_step_pill_${Math.min(20, s + 1)}`
+              : findFallbackIconId(label, sIdx * 7 + s)
+          );
+      const isShowcasePrimary = sc.template === 'image_showcase' && s === 0;
+      const needsCustomPng =
+        Boolean(matchedOld?.needsCustomPng) || Boolean(detectedSubject) || isShowcasePrimary;
+      const recommendedMediaSize: 'icon' | 'large' | undefined =
+        matchedOld?.recommendedMediaSize === 'large' || isShowcasePrimary || visualHit?.isLarge
+          ? 'large'
+          : needsCustomPng
+          ? 'icon'
+          : undefined;
+      const slotImp = extractImportantWords(label, matchedOld?.importantWords);
+
+      // Exact spoken word start timestamp — zero stagger delay!
+      const rawWordStart = Number(slice[0]?.start);
+      const revealAtSec = Number(
+        Math.max(
+          sc.start,
+          Math.min(sc.end - 0.08, Number.isFinite(rawWordStart) ? rawWordStart : sc.start)
+        ).toFixed(2)
+      );
+
+      newSlots.push({
+        id: matchedOld?.id || `exp_s${sIdx}_${s}`,
+        label,
+        sublabel: undefined,
+        operatorAfter: matchedOld?.operatorAfter,
+        iconId,
+        needsCustomPng,
+        recommendedMediaSize,
+        customWord: needsCustomPng ? detectedSubject || label.split(' ')[0] : undefined,
+        visualSubjectEn: matchedOld?.visualSubjectEn,
+        customPngHint: needsCustomPng
+          ? matchedOld?.customPngHint ||
+            visualHit?.hint ||
+            (recommendedMediaSize === 'large'
+              ? '800x800 px • Square shape • Aspect Ratio 1:1'
+              : '100x100 px • Square shape • Aspect Ratio 1:1')
+          : undefined,
+        fontFamily: matchedOld?.fontFamily || (slotImp.length > 0 || targetK >= 2 ? pickContrastingSlotFont(sc.fontFamily || 'Anek Bangla', s) : undefined),
+        englishFontFamily: matchedOld?.englishFontFamily,
+        textColor: matchedOld?.textColor,
+        accentColor: matchedOld?.accentColor,
+        fontSizeScale: matchedOld?.fontSizeScale ?? (slotImp.length > 0 ? 1.16 : s % 2 === 1 ? 0.94 : 1.02),
+        enterAnim: matchedOld?.enterAnim,
+        iconMotion: matchedOld?.iconMotion,
+        importantWords: slotImp,
+        isImportant: Boolean(matchedOld?.isImportant) || slotImp.length > 0,
+        revealAtSec,
+      });
+    }
+
+    sc.slots = newSlots;
+    // Update layout3d cleanly for any adjusted template
+    if (typeof sc.layout3d !== 'boolean') {
+      sc.layout3d = inferContextualLayout3d({
+        sceneKind: sc.sceneKind,
+        template: sc.template,
+        slots: newSlots,
+      });
+    }
+    if (director.lockStaticPresenter) {
+      sc.shotMode = 'presenter_full';
+      sc.presenterAnim = 'none';
+    }
+  }
+
+  return expandedScenes;
 }
 
 interface ExplainerPlanNormalizeOptions {
@@ -1186,7 +1642,7 @@ function buildFallbackExplainerPlan(
         const part = slotPool.slice(s * wordsPerSlot, (s + 1) * wordsPerSlot);
         if (part.length === 0) continue;
         // Strictly actual words spoken in this part — no invented filler!
-        const label = part.map((p) => p.word).join(' ').trim().slice(0, 40);
+        const label = part.map((p) => p.word).join(' ').trim();
         if (!label) continue;
         const visualHit = detectLargeVisualSubject(`${label} ${template === 'image_showcase' ? textChunk : ''}`);
         const fallbackIcon =
@@ -1203,14 +1659,14 @@ function buildFallbackExplainerPlan(
           customWord,
           importantWords: slotImp,
           rawReveal: Number(part[0]?.start),
-          defaultReveal: sceneStart + s * Math.min(0.45, (sceneEnd - sceneStart) / Math.max(2, subCount)),
+          defaultReveal: Number(part[0]?.start ?? sceneStart),
           sceneWords: chunk,
           allWords: cleanWords,
           sceneStart,
           sceneEnd,
           minStartSec: prevFallbackRevealSec,
         });
-        prevFallbackRevealSec = Math.max(prevFallbackRevealSec, snappedReveal + 0.05);
+        prevFallbackRevealSec = Math.max(prevFallbackRevealSec, snappedReveal + 0.02);
         slots.push({
           id: `exp_s${sceneIdx}_${s}`,
           label,
@@ -1369,25 +1825,17 @@ function buildFallbackExplainerPlan(
       end: Number(sceneEnd.toFixed(2)),
       slots:
         sceneKind === 'kinetic_caption'
-          ? chunk
-              .reduce<Array<WordItem[]>>((acc, w, wIdx) => {
-                const g = Math.floor(wIdx / 3);
-                if (!acc[g]) acc[g] = [];
-                acc[g].push(w);
-                return acc;
-              }, [])
-              .slice(0, 3)
-              .map((grp, gIdx) => {
-                const lbl = grp.map((w) => w.word).join(' ').trim();
-                return {
-                  id: `kbeat_${sceneIdx}_${gIdx}`,
-                  label: lbl,
-                  iconId: 'svg_sparkle_burst',
-                  importantWords: extractImportantWords(lbl),
-                  isImportant: extractImportantWords(lbl).length > 0 || gIdx === 0,
-                  revealAtSec: Number((Number(grp[0]?.start) || sceneStart).toFixed(2)),
-                };
-              })
+          ? splitGroupIntoBeats(chunk, 3).map((grp, gIdx) => {
+              const lbl = grp.map((w) => w.word).join(' ').trim();
+              return {
+                id: `kbeat_${sceneIdx}_${gIdx}`,
+                label: lbl,
+                iconId: 'svg_sparkle_burst',
+                importantWords: extractImportantWords(lbl),
+                isImportant: extractImportantWords(lbl).length > 0 || gIdx === 0,
+                revealAtSec: Number((Number(grp[0]?.start) || sceneStart).toFixed(2)),
+              };
+            })
           : slots,
       shotMode,
       pipCorner,
@@ -1441,6 +1889,8 @@ function buildFallbackExplainerPlan(
     scenes[scenes.length - 1].end = Math.max(scenes[scenes.length - 1].start + 0.6, totalDur);
   }
 
+  const reconciledScenes = reconcilePlanScenesWithTranscript(scenes, cleanWords, director, totalDur);
+
   return {
     aspectRatio,
     themeName: 'Claude Editorial Motion Explainer',
@@ -1451,7 +1901,7 @@ function buildFallbackExplainerPlan(
     generationSource: 'fallback',
     modelUsed: options?.modelUsed,
     generatedAt: Date.now(),
-    scenes,
+    scenes: reconciledScenes,
   };
 }
 
@@ -1497,6 +1947,7 @@ function normalizeExplainerPlan(
   );
 
   const normalized: MotionExplainerScene[] = [];
+  const usedIconIds = new Set<string>();
 
   for (let i = 0; i < rawScenes.length; i++) {
     const r = rawScenes[i];
@@ -1504,14 +1955,14 @@ function normalizeExplainerPlan(
     const prevEnd = normalized.length > 0 ? normalized[normalized.length - 1].end : 0;
     const rawStart = Number(r.start);
     const start = Number.isFinite(rawStart)
-      ? Math.max(prevEnd, Math.min(totalDur - 0.8, rawStart))
+      ? Math.max(prevEnd, Math.min(totalDur - 0.35, rawStart))
       : prevEnd;
     const rawEnd = Number(r.end);
-    const minEnd = start + 1.0;
+    const minEnd = start + 0.5;
     const end = Number.isFinite(rawEnd)
       ? Math.max(minEnd, Math.min(totalDur, rawEnd))
-      : Math.min(totalDur, start + Math.max(2.2, totalDur / Math.max(1, rawScenes.length)));
-    if (start >= totalDur - 0.3) continue;
+      : Math.min(totalDur, start + Math.max(1.8, totalDur / Math.max(1, rawScenes.length)));
+    if (start >= totalDur - 0.05) continue;
 
     const sceneWords = words.filter(
       (w) => (Number(w.end) || 0) >= start - 0.15 && (Number(w.start) || 0) <= end + 0.15
@@ -1522,8 +1973,8 @@ function normalizeExplainerPlan(
       sceneWords,
       allWords: words,
       isOptional: false,
-      maxChars: 44,
-      maxFallbackWords: 4,
+      maxChars: 120,
+      maxFallbackWords: 5,
     });
     if (!title) continue;
 
@@ -1579,29 +2030,23 @@ function normalizeExplainerPlan(
       }
     }
 
-    const llmPickedExplicitSingleFriendly =
+    const llmPickedExplicitCreative =
       Boolean(r.template && ALLOWED_TEMPLATES.includes(rawTpl)) &&
-      (rawTpl === 'headline' ||
-        rawTpl === 'qa_callout' ||
-        rawTpl === 'stat_highlight' ||
-        rawTpl === 'donut_gauge' ||
-        rawTpl === 'quote_card' ||
-        rawTpl === 'progress_meter' ||
-        rawTpl === 'image_showcase');
+      rawTpl !== 'numbered_list';
 
     if (
       expandedRawSlots.length >= 2 &&
-      (template === 'headline' || template === 'image_showcase' || template === 'quote_card')
+      (template === 'headline' || template === 'image_showcase')
     ) {
       template = expandedRawSlots.length === 2 ? 'comparison' : 'numbered_list';
     } else if (
+      expandedRawSlots.length >= 3 &&
+      template === 'quote_card'
+    ) {
+      template = 'progressive_stepper';
+    } else if (
       expandedRawSlots.length === 1 &&
-      template !== 'stat_highlight' &&
-      template !== 'donut_gauge' &&
-      template !== 'progress_meter' &&
-      template !== 'quote_card' &&
-      template !== 'image_showcase' &&
-      !(isRegen && llmPickedExplicitSingleFriendly) &&
+      !llmPickedExplicitCreative &&
       (expandedRawSlots[0]?.recommendedMediaSize === 'large' ||
         detectLargeVisualSubject(
           `${title} ${expandedRawSlots[0]?.label || ''} ${expandedRawSlots[0]?.customWord || ''}`
@@ -1614,7 +2059,7 @@ function normalizeExplainerPlan(
       (template === 'stat_highlight' || template === 'donut_gauge' || template === 'progress_meter') &&
       extractSpokenPercentFromWords(sceneWords) === null
     ) {
-      template = expandedRawSlots.length >= 2 ? 'numbered_list' : 'headline';
+      template = expandedRawSlots.length >= 2 ? 'comparison' : 'headline';
     }
 
     const maxAllowedSlots =
@@ -1640,8 +2085,8 @@ function normalizeExplainerPlan(
         sceneWords: slotWordsNearReveal.length > 0 ? slotWordsNearReveal : sceneWords,
         allWords: words,
         isOptional: false,
-        maxChars: 40,
-        maxFallbackWords: 3,
+        maxChars: 120,
+        maxFallbackWords: 5,
       });
       if (!label) continue;
 
@@ -1656,11 +2101,30 @@ function normalizeExplainerPlan(
       const sublabel = rawSublabel || undefined;
 
       const iconCandidate = String(rs.iconId || '').trim();
-      const iconId = EXPLAINER_ICON_IDS.has(iconCandidate)
-        ? iconCandidate
-        : template === 'numbered_list'
-        ? `svg_step_pill_${Math.min(20, s + 1)}`
-        : sanitizeExplainerIconId(findFallbackIconId(`${label} ${sublabel || ''}`, i + s));
+      const isStepNumberIcon =
+        iconCandidate.startsWith('svg_step_pill_') || iconCandidate.startsWith('num_');
+      const prevSceneUsedIcon = Boolean(
+        isRegen && prevPlan?.scenes?.[normalized.length]?.slotIconIds?.includes(iconCandidate)
+      );
+      let iconId: string;
+      if (
+        iconCandidate &&
+        EXPLAINER_ICON_IDS.has(iconCandidate) &&
+        !prevSceneUsedIcon &&
+        (isStepNumberIcon || !usedIconIds.has(iconCandidate))
+      ) {
+        iconId = iconCandidate;
+      } else {
+        iconId =
+          template === 'numbered_list'
+            ? `svg_step_pill_${Math.min(20, s + 1)}`
+            : sanitizeExplainerIconId(
+                findFallbackIconId(`${label} ${sublabel || ''}`, i * 7 + s + regenSeed, usedIconIds)
+              );
+      }
+      if (!isStepNumberIcon) {
+        usedIconIds.add(iconId);
+      }
 
       const visualHit = detectLargeVisualSubject(`${label} ${sublabel || ''}`);
       const detectedSubject = rs.customWord?.trim() || visualHit?.word || detectBrandOrProductWord(`${label} ${sublabel || ''}`);
@@ -1734,10 +2198,12 @@ function normalizeExplainerPlan(
     }
 
     if (slots.length === 0) {
+      const fbIcon = sanitizeExplainerIconId(findFallbackIconId(title, i + regenSeed, usedIconIds));
+      usedIconIds.add(fbIcon);
       slots.push({
         id: `exp_s${i}_0`,
         label: subtitle || title,
-        iconId: sanitizeExplainerIconId(findFallbackIconId(title, i)),
+        iconId: fbIcon,
         importantWords: extractImportantWords(subtitle || title),
         isImportant: true,
         revealAtSec: Number(start.toFixed(2)),
@@ -1767,18 +2233,34 @@ function normalizeExplainerPlan(
       ? (regenSeed + normalized.length * 3 + 1) % 13
       : normalized.length % 5;
 
-    // Guarantee visible template variety on Regenerate when same scene index repeats the exact old template
-    if (isRegen && prevSameIdxScene?.template && template === prevSameIdxScene.template) {
+    // Guarantee visible template variety on BOTH initial generation (no back-to-back repeats) and Regenerate
+    const hasSpokenPct = extractSpokenPercentFromWords(sceneWords) !== null;
+    const sameAsPrevScene = Boolean(prevNorm?.template && template === prevNorm.template);
+    const sameAsOldPlanScene = Boolean(
+      isRegen && prevSameIdxScene?.template && template === prevSameIdxScene.template
+    );
+    if (sameAsPrevScene || sameAsOldPlanScene) {
+      const isForbidden = (candTpl: MotionExplainerTemplate) =>
+        candTpl === template ||
+        (prevNorm?.template && candTpl === prevNorm.template) ||
+        (isRegen && prevSameIdxScene?.template && candTpl === prevSameIdxScene.template);
+
       if (slots.length <= 1) {
         const singleOpts: MotionExplainerTemplate[] = [
           'qa_callout',
+          'quote_card',
           'image_showcase',
           'headline',
-          'quote_card',
-          'progress_meter',
+          ...(hasSpokenPct ? (['donut_gauge', 'stat_highlight', 'progress_meter'] as MotionExplainerTemplate[]) : []),
         ];
-        const alt = singleOpts.find((t) => t !== template);
-        if (alt) template = alt;
+        const startPos = (regenSeed + normalized.length) % singleOpts.length;
+        for (let k = 0; k < singleOpts.length; k++) {
+          const candTpl = singleOpts[(startPos + k) % singleOpts.length];
+          if (!isForbidden(candTpl)) {
+            template = candTpl;
+            break;
+          }
+        }
       } else if (slots.length === 2) {
         const twoOpts: MotionExplainerTemplate[] = [
           'versus_battle',
@@ -1787,12 +2269,13 @@ function normalizeExplainerPlan(
           'flowchart',
           'hub_spoke',
           'timeline',
-          'numbered_list',
+          'progressive_stepper',
+          'formula',
         ];
         const startPos = (regenSeed + normalized.length) % twoOpts.length;
         for (let k = 0; k < twoOpts.length; k++) {
           const candTpl = twoOpts[(startPos + k) % twoOpts.length];
-          if (candTpl !== template) {
+          if (!isForbidden(candTpl)) {
             template = candTpl;
             break;
           }
@@ -1813,7 +2296,7 @@ function normalizeExplainerPlan(
         const startPos = (regenSeed + normalized.length) % multiOpts.length;
         for (let k = 0; k < multiOpts.length; k++) {
           const candTpl = multiOpts[(startPos + k) % multiOpts.length];
-          if (candTpl !== template) {
+          if (!isForbidden(candTpl)) {
             template = candTpl;
             break;
           }
@@ -2029,6 +2512,27 @@ function normalizeExplainerPlan(
     const captionLayout: 'word_pop' | 'big_line' =
       r.captionLayout === 'word_pop' ? 'word_pop' : 'big_line';
 
+    const rawTransition = String(r.transition || '').trim().toLowerCase() as MotionExplainerTransition;
+    const transition: MotionExplainerTransition = ALLOWED_TRANSITIONS.includes(rawTransition)
+      ? rawTransition
+      : 'none';
+
+    const rawCodedHtml =
+      director.claudeCodedMotion !== false &&
+      sceneKind === 'explainer' &&
+      typeof r.codedSceneHtml === 'string' &&
+      r.codedSceneHtml.trim().length > 20
+        ? sanitizeCodedSceneHtml(r.codedSceneHtml, [], '', { preserveSlotTokens: true })
+        : '';
+    const codedSceneHtml = rawCodedHtml.length > 20 ? rawCodedHtml : undefined;
+    const codedRenderMode: MotionExplainerScene['codedRenderMode'] = codedSceneHtml
+      ? 'html_svg'
+      : 'template';
+    const claudeDesignNotes =
+      typeof r.claudeDesignNotes === 'string' && r.claudeDesignNotes.trim()
+        ? r.claudeDesignNotes.trim().slice(0, 260)
+        : undefined;
+
     normalized.push({
       id: `exp_scene_${normalized.length + 1}`,
       sceneKind,
@@ -2099,6 +2603,10 @@ function normalizeExplainerPlan(
       shotMode,
       pipCorner,
       presenterZoom,
+      transition,
+      codedSceneHtml,
+      codedRenderMode,
+      claudeDesignNotes,
     });
   }
 
@@ -2118,9 +2626,16 @@ function normalizeExplainerPlan(
     Math.max(normalized[normalized.length - 1].start + 0.7, totalDur).toFixed(2)
   );
 
-  // Re-clamp every slot revealAtSec inside final scene bounds so every visual gets >= 0.18s display hold
-  for (const sc of normalized) {
-    const maxSlotStart = Math.max(sc.start, sc.end - 0.18);
+  const reconciledNormalized = reconcilePlanScenesWithTranscript(
+    normalized,
+    words,
+    director,
+    totalDur
+  );
+
+  // Re-clamp every slot revealAtSec inside final scene bounds so every visual gets >= 0.08s display hold
+  for (const sc of reconciledNormalized) {
+    const maxSlotStart = Math.max(sc.start, sc.end - 0.08);
     sc.slots.forEach((sl) => {
       const clamped = Math.max(sc.start, Math.min(maxSlotStart, Number(sl.revealAtSec) || sc.start));
       sl.revealAtSec = Number(clamped.toFixed(2));
@@ -2136,7 +2651,7 @@ function normalizeExplainerPlan(
     recommendedFont,
     recommendedEnglishFont,
     recommendedTheme,
-    scenes: normalized,
+    scenes: reconciledNormalized,
     generationSource: options?.generationSource || 'llm',
     modelUsed: options?.modelUsed,
     generatedAt: Date.now(),
@@ -2235,6 +2750,152 @@ const REGEN_ART_VARIANTS: ArtDirectionVariant[] = [
   },
 ];
 
+const STATIC_FULL_ICON_CATALOG_GUIDE = (() => {
+  const byCat = (label: string, cat: string) => {
+    const ids = EXPLAINER_ICON_CATALOG.filter((item) => item.category === cat).map((item) => item.id);
+    return `${label} (${ids.length}): ${ids.join(', ')}`;
+  };
+
+  return [
+    byCat('CLAUDE_DIAGRAMS_SVG', 'claude_diagrams'),
+    byCat('ARROWS_CONNECTORS_SVG', 'arrows_connectors'),
+    byCat('AI_TECH_ALL', 'ai_tech'),
+    byCat('BUSINESS_FINANCE_ALL', 'business'),
+    byCat('MEDIA_SOCIAL_ALL', 'media'),
+    byCat('LIFESTYLE_SCIENCE_EDU_ALL', 'lifestyle'),
+    byCat('COMMERCE_INDUSTRY_ALL', 'commerce'),
+    byCat('STATUS_BADGES_ALL', 'status'),
+    byCat('NUMBERS_STEPS_ALL', 'numbers'),
+    byCat('ARROWS_LEGACY', 'arrows'),
+    byCat('MATH_OPERATORS', 'math'),
+  ].join('\n');
+})();
+
+const STATIC_EXPLAINER_SYSTEM_PROMPT = `You are a Vox/Kurzgesagt Motion Graphics Storyboard Architect.
+Break the user's spoken audio/video transcript into tight micro-beat visual scenes (1.5s-4.4s each) covering 0s to total duration cleanly with zero dead gaps.
+
+=====================================================================
+1. COMPLETE 21-TEMPLATE VISUAL PLAYBOOK (ACTIVELY ROTATE ALL 21!)
+=====================================================================
+MANDATORY VARIETY: NEVER repeat the same "template" in two consecutive scenes. Actively select specialized visual diagrams instead of defaulting to "numbered_list":
+- HOOKS & INTROS (1-2 slots):
+  * "headline": Bold 1-slot kinetic title punch + hero icon (best for strong opening thesis or big shift).
+  * "qa_callout": 1-2 slot question/curiosity callout (when speaker asks why/how/what or poses a mystery).
+  * "quote_card": 1-2 slot editorial insight card with stylized quotation marks (memorable principle, rule, or takeaway).
+- SEQUENTIAL & PROCESSES (2-6 slots):
+  * "progressive_stepper": 3-6 step spotlight ladder where each spoken step illuminates in sequence while prior steps dim.
+  * "timeline": 2-6 chronological milestones, years, history stages, or before-during-after dates.
+  * "flowchart": 2-4 cause->effect steps or connected workflow arrows showing how A leads to B leads to C.
+  * "numbered_list": 2-6 enumerated points (use sparingly — max 1-2 per video; prefer progressive_stepper/timeline/flowchart/pyramid when narrative fits).
+  * "formula": 2-3 part equation/secret recipe (set slot "operatorAfter" to "+", "x", or "=" between slots).
+- HIERARCHY, SYSTEMS & CYCLES (3-4 slots):
+  * "hub_spoke": 2-4 surrounding concepts connected to 1 central hub/system.
+  * "mind_map": 3-4 branching ideas radiating from a core concept.
+  * "matrix_2x2": 4 equal pillars, quadrants, categories, or types in a 2x2 bento grid.
+  * "pyramid": 3-4 tiered levels from foundational base up to peak outcome/goal.
+  * "cycle_loop": 3-4 recurring feedback phases or continuous habit loop.
+  * "funnel": 3-4 narrowing/filtering/conversion stages from wide top to focused bottom.
+- COMPARISONS & CONFLICTS (2 slots):
+  * "versus_battle": 2 rival tools/methods/choices facing off with a central glowing VS badge.
+  * "before_after": 2-state transformation (old mistake/problem -> new result/method).
+  * "comparison": 2 balanced side-by-side concepts contrasted cleanly.
+- DATA & METRICS (1 slot — ONLY when speaker literally speaks a 1-100% percentage in that scene):
+  * "stat_highlight": Giant animated % counter + metric label.
+  * "donut_gauge": Circular animated % ring gauge.
+  * "progress_meter": Horizontal animated % growth bar.
+- HERO REAL-WORLD MEDIA (1 slot):
+  * "image_showcase": Dedicated showcase for a concrete animal, person, product, gadget, brand, or place (set needsCustomPng:true, recommendedMediaSize:"large").
+
+=====================================================================
+2. COMPLETE ${EXPLAINER_ICON_CATALOG.length}-ICON & VECTOR CATALOG (USE ALL SVGs — ZERO REPEATS!)
+=====================================================================
+MANDATORY ICON DIVERSITY: Choose the exact matching "iconId" from this complete catalog. Prefer "svg_*" vectors and NEVER repeat the same "iconId" across different slots/scenes in the same video:
+${STATIC_FULL_ICON_CATALOG_GUIDE}
+
+=====================================================================
+3. TYPOGRAPHY, THEMES, PALETTES, SHOTS & ANIMATION OPTIONS
+=====================================================================
+- "recommendedTheme": [${ALLOWED_THEMES.join(', ')}]
+- "paletteId" (rotate frosted palettes every scene, avoid consecutive repeats): [${PALETTE_IDS.join(', ')}]
+- "fontFamily" (13 Bengali fonts — vary across scenes): [${ALLOWED_FONTS.join(', ')}]
+  Guide: Ador Noakhali/Anek Bangla=bold hook; Baloo Da 2=playful; Mina=tech; Charukola Unicode=artistic; Kalpurush/Noto Serif Bengali=editorial; Hind Siliguri/Noto Sans Bengali=clean list; Galada=expressive.
+- "englishFontFamily": [${ALLOWED_ENGLISH_FONTS.join(', ')}]
+- "enterAnim" (vary every scene): [${ALLOWED_ENTER_ANIMS.join(', ')}]
+- "iconMotion" (vary every scene): [${ALLOWED_ICON_MOTIONS.join(', ')}]
+- "transition" (intelligent scene transition): [${ALLOWED_TRANSITIONS.join(', ')}]. Rule: By default set "none" (clean cut) to preserve natural narrative speed. Pick an expressive transition ("cross_dissolve", "zoom_through", "whip_pan", "flash_cut", "glitch") ONLY when there is a major topic transition, dramatic climax, sharp contrast, or high-energy beat. Never use on every scene.
+- "shotMode": ["presenter_full", "presenter_half", "presenter_closeup", "presenter_pip", "fullscreen_graphics"] (obey shot restrictions given in user prompt).
+- "pipCorner": [${ALLOWED_PIP_CORNERS.join(', ')}]
+- "presenterAnim": [${ALLOWED_PRESENTER_ANIMS.join(', ')}]
+- Contrast rules: Dark text "#1f2937" + outlineWidth:0/glowStrength:0 on "claude_paper"; bright "#ffffff" + outlineColor:"#05070d" on dark/transparent themes.
+
+=====================================================================
+4. ENTITY & STRICT SCRIPT-ONLY VISIBLE TEXT RULES
+=====================================================================
+1. PHASE 1 "deepResearch": Populate "coreThesis" (1-2 sentences in script language), "explanationParts", and "namedEntities" (entity, type, visualMode: "single_showcase"|"list_item", wordIndices).
+2. MULTIPLE NAMED ITEMS: NEVER merge comma/conjunction items into one slot! Split each item into its own slot with exact spoken "revealAtSec", needsCustomPng:true, customWord, recommendedMediaSize:"icon"|"large".
+3. "visualSubjectEn": Rich 20-35 word English DSLR photo description of subject + props + Bangladeshi setting/lighting (NEVER a bare 1-3 word noun).
+4. "customPngHint": English-only pixel spec, e.g. "800x800 px • Square shape • Aspect Ratio 1:1" or "100x100 px • Round shape • Aspect Ratio 1:1".
+5. STRICT VERBATIM TEXT ONLY: Every visible text field ("title", "slots[].label", "importantWords", and optional "subtitle"/"sublabel"/"statLabel") MUST contain ONLY exact verbatim words copied word-for-word from the spoken transcript in the user prompt. NEVER invent headings, translations, or filler labels (NO "Step 1", "Summary", "Pros", "Cons", "Before", "After", "মূল ধারণা", etc.). Leave "subtitle"/"sublabel"/"statLabel" as "" unless using remaining spoken words from that scene.
+6. Align every slot "revealAtSec" to exact spoken word start within [scene.start, scene.end - 0.3].
+
+=====================================================================
+=====================================================================
+6. PREMIUM FULL-MOTION CODED HTML/CSS/SVG MODE ("codedSceneHtml")
+=====================================================================
+When the user prompt enables CODED_MOTION_MODE=ON:
+For EVERY scene with "sceneKind":"explainer", ALSO craft a bespoke, agency-grade self-contained "codedSceneHtml" string inside that scene object!
+Make it look better than flagship Apple/Stripe/Anthropic motion launch videos:
+1. CONTAINER & DIMENSIONS:
+   - Root wrapper MUST be a single full-stage flex/grid '<div style="position:relative;width:100%;height:100%;padding:24px;display:flex;flex-direction:column;justify-content:space-between;...">' (it fills 100% of the stage box!).
+   - Use ONLY clean CSS variables provided in ':root': 'var(--accent)', 'var(--important)', 'var(--title)', 'var(--body)', 'var(--card-bg)', 'var(--border)', 'var(--font-bn)', 'var(--font-en)'.
+   - Use 'font-family: var(--font-bn)' (for Bengali) and 'font-family: var(--font-en)' (for English/numbers/metrics) — never invent unavailable external font names!
+2. PURE CSS @KEYFRAMES + INLINE <svg> MOTION (TIMED TO 0s..sceneDuration):
+   - Use smooth CSS '@keyframes' (e.g. 'cubic-bezier(0.22, 1, 0.36, 1)') scoped cleanly by scene index (e.g. '@keyframes s1Pop', '@keyframes s1Draw') plus inline animated '<svg>' paths ('stroke-dasharray' + 'stroke-dashoffset' line draws, glowing nodes, pulsing rings, 3D perspective tilted cards, animated bar/donut meters, glassmorphism, floating particles).
+   - Start animations immediately from 'animation-delay: 0s' up to 'Math.max(0.15, (slots[k].revealAtSec - scene.start).toFixed(2))s' with 'animation-fill-mode: both;' so staggered reveals hit the exact spoken word beat!
+   - NEVER use '<script>', '<iframe>', 'on*=', 'javascript:', '<foreignObject>', or external 'http(s)://' URLs! Pure HTML + '<style>' + inline '<svg>' ONLY.
+3. CAPTIONS, STYLISH/3D FONTS & VOICE OWNERSHIP:
+   - NEVER generate voiceover/audio, and NEVER render full spoken transcript sentences or redundant bottom subtitle bars inside 'codedSceneHtml'! Our app renders stylish/3D Bengali captions & voiceover separately cleanly over/around scenes.
+   - Inside 'codedSceneHtml', keep typography punchy and visual-first (big hero diagram metrics/keywords/title using ONLY verbatim words from that scene's spoken script, large bold crisp font sizes >= 28px-72px so text is effortlessly readable on mobile phones!).
+   - Respect presenter/green-screen framing if active: keep edges balanced & transparent ('background: transparent;' on the root container so presenter video / custom green-screen studio backdrop shines right behind glowing glass cards!).
+4. EXTRA REALISTIC PHOTOS ('{{SLOT_0_IMG}}', '{{SLOT_1_IMG}}'):
+   - Whenever a concrete physical subject ('person', 'animal', 'gadget', 'product', 'building', 'place', 'food', 'brand') elevates the visual story, populate that entry in 'slots[]' with 'needsCustomPng: true', 'recommendedMediaSize: "large"', and a detailed 20-35 word DSLR 'visualSubjectEn'.
+   - Embed '<img src="{{SLOT_0_IMG}}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />' (matching slot index 0, 1, ...) inside a styled rounded full-bleed container in 'codedSceneHtml'! Never place text directly over top of the photo — give the photo clean framing beside/above keyword labels. When no real photo is needed, rely on custom crisp inline '<svg>' motion diagrams & animated UI visuals instead of tiny boxes!`;
+
+const STATIC_CODED_MOTION_ADDENDUM = `
+CODED_SCENE_HTML REQUIREMENTS ARE ACTIVE:
+Include "codedSceneHtml" on every "explainer" scene (strictly omit or keep "" on "kinetic_caption" scenes).
+Use CSS custom properties (--accent, --important, --title, --body, --card-bg, --border, --font-bn, --font-en), self-contained <style> @keyframes, and expressive inline <svg> illustrations/connectors/charts. Escape quotes cleanly for valid JSON.`;
+
+let cachedOpenRouterModels: { ids: string[]; fetchedAt: number } | null = null;
+const OPENROUTER_MODELS_CACHE_TTL_MS = 15 * 60 * 1000;
+
+async function fetchActiveOpenRouterModelIds(): Promise<string[]> {
+  if (
+    cachedOpenRouterModels &&
+    Date.now() - cachedOpenRouterModels.fetchedAt < OPENROUTER_MODELS_CACHE_TTL_MS
+  ) {
+    return cachedOpenRouterModels.ids;
+  }
+  try {
+    const catResp = await fetch('https://openrouter.ai/api/v1/models', {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (catResp.ok) {
+      const catJson: any = await catResp.json();
+      const activeIds: string[] = Array.isArray(catJson?.data)
+        ? catJson.data.map((m: any) => String(m?.id || '')).filter(Boolean)
+        : [];
+      if (activeIds.length > 0) {
+        cachedOpenRouterModels = { ids: activeIds, fetchedAt: Date.now() };
+        return activeIds;
+      }
+    }
+  } catch {
+    // Fall back gracefully
+  }
+  return cachedOpenRouterModels?.ids || [];
+}
+
 export async function generateMotionExplainerPlan(params: {
   words: WordItem[];
   aspectRatio: '9:16' | '16:9' | '1:1' | '4:5';
@@ -2265,6 +2926,7 @@ export async function generateMotionExplainerPlan(params: {
     Math.floor(typeof variationSeed === 'number' && Number.isFinite(variationSeed) ? variationSeed : Date.now())
   );
   const director = resolveExplainerDirectorConfig(params.directorConfig, params.useGreenScreen);
+  const useCodedMotion = director.claudeCodedMotion !== false;
   const cleanWords = words
     .map((w, i) => ({
       idx: i,
@@ -2290,27 +2952,11 @@ export async function generateMotionExplainerPlan(params: {
     .map((w) => `[${w.idx}] "${w.word}" (${w.start}s-${w.end}s)`)
     .join('\n');
 
-  // Build categorized compact icon prompt so LLM favors rich Claude SVGs without bloating tokens
-  const pickIds = (cat: string, limit: number) =>
-    EXPLAINER_ICON_CATALOG.filter((item) => item.category === cat)
-      .slice(0, limit)
-      .map((item) => item.id)
-      .join(', ');
-
-  const compactIconCatalogGuide = [
-    `DIAGRAMS (${pickIds('claude_diagrams', 12)})`,
-    `ARROWS (${pickIds('arrows_connectors', 8)})`,
-    `AI/TECH (${pickIds('ai_tech', 10)})`,
-    `BIZ (${pickIds('business', 10)})`,
-    `MEDIA (${pickIds('media', 10)})`,
-    `LIFE/SCI (${pickIds('lifestyle', 10)})`,
-    `SHOP/STATUS (${pickIds('commerce', 8)}, ${pickIds('status', 8)})`,
-    `STEP/MATH (${pickIds('numbers', 6)}, ${pickIds('math', 5)})`,
-  ].join(' | ');
-
+  const canonicalSize = getCanonicalCanvasSize(aspectRatio);
+  const targetBoxPx = computeBoxRect(box, canonicalSize.w, canonicalSize.h);
   const boxDesc = box
-    ? `x=${box.xPct}%, y=${box.yPct}%, w=${box.wPct}%, h=${box.hPct}%`
-    : 'Default region';
+    ? `x=${box.xPct}%, y=${box.yPct}%, w=${box.wPct}%, h=${box.hPct}% (~${targetBoxPx.w}x${targetBoxPx.h}px)`
+    : `Default region (~${targetBoxPx.w}x${targetBoxPx.h}px on ${canonicalSize.w}x${canonicalSize.h} canvas)`;
 
   const allowedShotsForPrompt: string[] = ['"presenter_full"'];
   if (director.autoCameraShots) {
@@ -2320,80 +2966,55 @@ export async function generateMotionExplainerPlan(params: {
   if (director.autoFullScreenTakeover) allowedShotsForPrompt.push('"fullscreen_graphics"');
 
   const isGsModePrompt = director.videoPipeline === 'green_screen';
+  const isAudioOnlyPrompt = Boolean(director.audioOnly);
   const promptPresAnims = isGsModePrompt ? GS_ALLOWED_PRESENTER_ANIMS : ALLOWED_PRESENTER_ANIMS;
   const filteredShotsPrompt = isGsModePrompt
     ? allowedShotsForPrompt.filter((s) => s !== '"presenter_closeup"')
     : allowedShotsForPrompt;
 
+  const pipelineContextText = isAudioOnlyPrompt
+    ? `PIPELINE: AUDIO-ONLY FULL CANVAS (No presenter video! Voiceover + App Captions + Rich Full-Canvas Motion Graphics. Prefer fullscreen_graphics or large centered stages!).`
+    : isGsModePrompt
+    ? `PIPELINE: GREEN-SCREEN PRESENTER CUTOUT + CUSTOM STUDIO BACKDROP (NEVER use presenter_closeup or zoom_in; frame graphics cleanly around/behind speaker silhouette!).`
+    : `PIPELINE: PRESENTER VIDEO + OVERLAY GRAPHICS (Respect speaker camera framing; switch dynamically between presenter_full, presenter_half, presenter_pip, and fullscreen_graphics!).`;
+
   const directorRulesText = director.lockStaticPresenter
-    ? `STATIC PRESENTER LOCK: Every scene MUST set "shotMode":"presenter_full", "presenterAnim":"none". Focus 100% on graphics, rotated frosted palettes [${PALETTE_IDS.join(', ')}] (never solid dark red/blue/white/green fills).`
+    ? `${pipelineContextText}\nSTATIC PRESENTER LOCK: Every scene MUST set "shotMode":"presenter_full", "presenterAnim":"none". Focus 100% on graphics, rotated frosted palettes.`
     : director.enabled
-    ? `AUTO-DIRECTOR (${isGsModePrompt ? 'GREEN SCREEN: NEVER use presenter_closeup or zoom_in!' : 'NORMAL VIDEO'}):
-Vary "shotMode" every scene from [${filteredShotsPrompt.join(', ')}] (presenter_full, presenter_half${isGsModePrompt ? '' : ', presenter_closeup'}, presenter_pip across corners [${ALLOWED_PIP_CORNERS.join(', ')}], fullscreen_graphics). Never repeat shotMode twice in a row.
-Vary "presenterAnim" from [${promptPresAnims.join(', ')}] and rotate frosted "paletteId" from [${PALETTE_IDS.join(', ')}].`
-    : `BOX: ${aspectRatio}, ${boxDesc}. Vary "presenterAnim" from [${promptPresAnims.join(', ')}].`;
+    ? `${pipelineContextText}\nAUTO-DIRECTOR: Vary "shotMode" every scene from [${filteredShotsPrompt.join(', ')}] (never repeat shotMode twice in a row), vary "presenterAnim" from [${promptPresAnims.join(', ')}], and rotate frosted "paletteId".`
+    : `${pipelineContextText}\nBOX: ${aspectRatio}, ${boxDesc}. Vary "presenterAnim" from [${promptPresAnims.join(', ')}].`;
 
   const selectiveMixGuide = director.selectiveMixMode
-    ? `SMART MIX: Use "sceneKind":"explainer" for concrete steps/stats/entities/lists, and "sceneKind":"kinetic_caption" (presenter visible, NO card box; 1-3 spoken beats in "slots" + "importantWords", captionZone center|lower_mid|upper_mid, captionInAnim/captionOutAnim) for conversational intros/reactions.`
+    ? `SMART MIX: Use "sceneKind":"explainer" for concrete steps/stats/entities/lists, and "sceneKind":"kinetic_caption" (presenter visible, NO card box; 1-3 spoken beats in "slots" + "importantWords") for conversational intros/reactions.`
     : `Set "sceneKind":"explainer" on visual scenes.`;
 
-  const layout3dGuide = `3D DEPTH${director.use3dLayouts ? ' (USER 3D ON)' : ''}: "layout3d":true for stat_highlight, donut_gauge, image_showcase, hub_spoke, comparison, before_after, headline; false for dense 4-6 lists/timelines/QA. "topHeadline3d":true for hooks/stats.`;
+  const layout3dGuide = `3D DEPTH${director.use3dLayouts ? ' (USER 3D ON)' : ''}: "layout3d":true for stat_highlight, donut_gauge, image_showcase, hub_spoke, comparison, before_after, headline, pyramid, mind_map, versus_battle; false for dense 4-6 lists/timelines/QA. "topHeadline3d":true for hooks/stats.`;
 
   const activeVariant = REGEN_ART_VARIANTS[seed % REGEN_ART_VARIANTS.length];
-  // Fresh regeneration guidance without wasting tokens on past design history
+  const prevSummaryLines =
+    isRegenerate && previousPlan?.scenes?.length
+      ? previousPlan.scenes
+          .slice(0, 14)
+          .map(
+            (sc, idx) =>
+              `S${idx + 1}:${sc.template || '?'}|${sc.paletteId || '?'}|${sc.enterAnim || '?'}|icons=[${(sc.slotIconIds || []).join(',')}]`
+          )
+          .join('; ')
+      : '';
   const regenGuideBlock = isRegenerate
-    ? `🔥 REGENERATION #${seed} ("${activeVariant.name}"): ${activeVariant.brief}
-- Set "recommendedTheme":"${activeVariant.theme}", primary font "${activeVariant.primaryFont}". Open with [${activeVariant.openingTemplates.join(', ')}] + "${activeVariant.leadPaletteId}" + "${activeVariant.leadEnterAnim}".
-- Favor [${activeVariant.preferredTemplates.join(', ')}].`
-    : '';
+    ? `\nREGENERATE #${seed} ("${activeVariant.name}"): ${activeVariant.brief}
+- Use "recommendedTheme":"${activeVariant.theme}", primary font "${activeVariant.primaryFont}", English font "${activeVariant.englishFont}", lead palette "${activeVariant.leadPaletteId}", lead enterAnim "${activeVariant.leadEnterAnim}".
+- Open with [${activeVariant.openingTemplates.join(', ')}] and favor [${activeVariant.preferredTemplates.join(', ')}].${
+        prevSummaryLines
+          ? `\n- CURRENT DESIGN TO REPLACE (DO NOT REPEAT THESE TEMPLATES, PALETTES, OR ICONS): Theme=${previousPlan?.recommendedTheme || '?'}, Font=${previousPlan?.recommendedFont || '?'}, ${prevSummaryLines}`
+          : ''
+      }`
+    : `\nFIRST-PASS DIRECTION: Pick the most expressive specialized diagram template per scene across the 21-template suite and pick fresh distinct SVG icons for every slot.`;
 
-  const exampleTheme = isRegenerate ? activeVariant.theme : 'glass_dark';
-  const exampleFont = isRegenerate ? activeVariant.primaryFont : 'Anek Bangla';
-  const exampleEnFont = isRegenerate ? activeVariant.englishFont : 'Poppins';
-  const examplePalette = isRegenerate ? activeVariant.leadPaletteId : 'cyber_teal';
-  const exampleEnterAnim = isRegenerate ? activeVariant.leadEnterAnim : 'kinetic_pop';
-  const exampleTemplate = isRegenerate ? activeVariant.openingTemplates[0] : 'headline';
-
-  const systemInstruction = `You are a Vox/Kurzgesagt Motion Graphics Storyboard Architect. Cover ${totalDur.toFixed(1)}s (${aspectRatio}) in tight micro-beats (1.5s-4.4s).
-${directorRulesText}
-${selectiveMixGuide}
-${layout3dGuide}
-${!director.enabled && box && box.wPct < 48 ? 'Narrow column: keep slot titles 2-3 words, vertical templates.' : ''}
-${regenGuideBlock}
-
-PHASE 1 "deepResearch": Populate "coreThesis" (1-2 sentences in script language), "explanationParts" (conceptual beats), and "namedEntities" (entity, type, visualMode: "single_showcase"|"list_item", wordIndices).
-
-ENTITY & VISUAL SCENE RULES:
-1. SINGLE CONCRETE SUBJECT (animal, person, brand, product, place) -> dedicated "image_showcase" scene (1 slot, needsCustomPng:true, recommendedMediaSize:"large").
-2. MULTIPLE NAMED ITEMS -> NEVER merge comma/conjunction items into one slot! Put EACH item in its OWN slot inside numbered_list (up to 6), timeline (up to 6), matrix_2x2 (4), or hub_spoke (3-4), each with exact spoken "revealAtSec", needsCustomPng:true, customWord, recommendedMediaSize:"icon"|"large".
-3. "visualSubjectEn" (for EVERY custom image/icon slot): Write a rich 20-35 word English real-world DSLR scene describing main subject (Bangladeshi person/setting when Bengali script unless foreign named) + supporting props/tools + environment & lighting — NEVER a bare 1-3 word noun!
-   Ex: "Young Bangladeshi content creator at modern wooden studio desk with open laptop showing timeline, condenser mic, tripod DSLR, ring light, warm lighting." | "Scenic wide Bangladeshi river with shimmering water, leafy riverbank with coconut palms & bamboo, wooden country boat under golden sun."
-4. "customPngHint": English-only pixel spec ONLY, e.g. "800x800 px • Square shape • Aspect Ratio 1:1" or "100x100 px • Round shape • Aspect Ratio 1:1".
-
-STRICT SCRIPT-ONLY VISIBLE TEXT (ZERO EXTRA / INVENTED TEXT):
-- EVERY visible text field ("title", "slots[].label", "importantWords", and optional "subtitle"/"sublabel"/"statLabel") MUST contain ONLY exact verbatim words copied word-for-word from the spoken transcript below (same language, same spelling).
-- NEVER invent, paraphrase, summarize, translate, or add ANY extra headings, labels, badges, or filler text that the speaker did not literally say (NO "Step 1", "Summary", "Key Point", "Before", "After", "Pros", "Cons", "Why?", "Impact", "মূল ধারণা", "সারাংশ", "উপসংহার", English labels on Bengali speech, etc.).
-- Design the motion graphics purely by arranging the speaker's exact spoken words into layouts, icons, and visual scenes. Omit or leave "" for "subtitle", "sublabel", and "statLabel" unless displaying remaining exact spoken words from that scene.
-- Only use "stat_highlight" or "donut_gauge" when the speaker literally spoke a percentage (1-100%) in that scene.
-
-TYPOGRAPHY & ANIMATION (VARY EVERY SCENE):
-- "fontFamily" from [${ALLOWED_FONTS.join(', ')}] (Ador Noakhali/Anek Bangla=bold hook; Baloo Da 2=playful; Mina=tech; Charukola Unicode=artistic; Kalpurush/Noto Serif Bengali=editorial; Hind Siliguri/Noto Sans Bengali=clean list; Galada=expressive).
-- "englishFontFamily" from [${ALLOWED_ENGLISH_FONTS.join(', ')}].
-- Vary "enterAnim" [${ALLOWED_ENTER_ANIMS.join(', ')}] & "iconMotion" [${ALLOWED_ICON_MOTIONS.join(', ')}] consecutively.
-- High-contrast hex colors: dark text "#1f2937" + outlineWidth:0/glowStrength:0 on claude_paper; bright "#ffffff" + outlineColor:"#05070d" on dark/transparent.
-- Templates (21 COMPLETE Pro Visual Suite):
-  * Hooks & Intros: headline, qa_callout, quote_card (insight quotes with stylized quotation marks)
-  * Sequential & Steps: numbered_list, timeline, progressive_stepper (1->2->3 sequential spotlight ladder where current step glows and prior steps dim)
-  * Hierarchy & Web: hub_spoke, matrix_2x2, mind_map (central core with radiating branches), pyramid (3-4 tier hierarchy levels base-to-peak)
-  * Processes & Change: flowchart, formula, cycle_loop (circular revolving process wheel/habit loop), funnel (tapered conversion/filtering pipeline)
-  * Comparisons & Debates: comparison, before_after, versus_battle (duel split with central glowing VS badge)
-  * Data & Metrics: stat_highlight, donut_gauge, progress_meter (horizontal progress/growth scale bar)
-  * Hero Media: image_showcase (large cutout showcase)
-- Always provide closest "iconId" (${compactIconCatalogGuide}).
-- Align every slot "revealAtSec" to exact spoken word start within [scene start, scene end - 0.3].
-
-OUTPUT JSON ONLY (put "deepResearch" FIRST):
-{"deepResearch":{"coreThesis":"1-2 sentence thesis in script language","explanationParts":["Part 1","Part 2"],"namedEntities":[{"entity":"name","type":"animal|product|person|concept|place|brand","visualMode":"single_showcase|list_item","wordIndices":[4]}]},"themeName":"string","summary":"1-2 concise sentences","recommendedFont":"${exampleFont}","recommendedEnglishFont":"${exampleEnFont}","recommendedTheme":"${exampleTheme}","scenes":[{"sceneKind":"explainer|kinetic_caption","template":"${exampleTemplate}","shotMode":${filteredShotsPrompt[0]},"presenterAnim":"${promptPresAnims[0]}","pipCorner":"bottom_right","captionLayout":"word_pop|big_line","captionZone":"center|lower_mid|upper_mid","captionYPercent":52,"captionInAnim":"pop_bounce","captionOutAnim":"fade","paletteId":"${examplePalette}","fontFamily":"${exampleFont}","englishFontFamily":"${exampleEnFont}","titleScale":1.24,"bodyScale":0.96,"titleColor":"#ffffff","bodyColor":"#e2e8f0","importantColor":"#ffe600","accentColor":"#00f5d4","outlineColor":"#05070d","outlineWidth":1.8,"glowColor":"#00f5d4","glowStrength":8,"enterAnim":"${exampleEnterAnim}","iconMotion":"pop_bounce","topHeadline3d":true,"layout3d":true,"title":"2-5 exact spoken words from transcript","subtitle":"","importantWords":["exact spoken word"],"start":0.0,"end":3.4,"slots":[{"label":"1-5 exact spoken words from transcript","sublabel":"","operatorAfter":"","iconId":"svg_neural_net","fontSizeScale":1.05,"needsCustomPng":true,"recommendedMediaSize":"icon|large","customWord":"exact spoken keyword","visualSubjectEn":"20-35 word rich English DSLR scene for internal image generator only","customPngHint":"100x100 px • Square shape • Aspect Ratio 1:1","importantWords":["exact spoken word"],"isImportant":true,"revealAtSec":0.5}]}]}`;
+  // Keep systemInstruction static per mode so OpenRouter Prompt Caching hits cleanly
+  const systemInstruction = useCodedMotion
+    ? `${STATIC_EXPLAINER_SYSTEM_PROMPT}\n${STATIC_CODED_MOTION_ADDENDUM}`
+    : STATIC_EXPLAINER_SYSTEM_PROMPT;
 
   const validHints = Array.isArray(preservedSlotHints)
     ? preservedSlotHints.filter((h) => h && typeof h.label === 'string' && h.label.trim().length > 0).slice(0, 15)
@@ -2409,7 +3030,15 @@ OUTPUT JSON ONLY (put "deepResearch" FIRST):
           .join('; ')}`
       : '';
 
-  const prompt = `Analyze this spoken script and storyboard ${totalDur.toFixed(1)}s (${aspectRatio})${isRegenerate ? ` [REGENERATION #${seed}: "${activeVariant.name}"]` : ''}.
+  const codedPromptBlock = useCodedMotion
+    ? `\nCODED_MOTION_MODE=ON: Craft premium animated HTML+CSS+inline SVG in "codedSceneHtml" for EVERY "explainer" scene (targeting ${targetBoxPx.w}x${targetBoxPx.h}px stage, transparent outer container background so video/backdrop blends naturally). Keep app's voiceover & spoken captions separate (do NOT put full spoken subtitles in codedSceneHtml), use var(--font-bn) / var(--font-en) and var(--accent) CSS tokens, animate seamlessly with CSS @keyframes + SVG stroke animations from 0s relative to scene start, and use <img src="{{SLOT_0_IMG}}" /> when slots define real photography (needsCustomPng:true + rich 20-35 word visualSubjectEn).`
+    : `\nCODED_MOTION_MODE=OFF: Do not output codedSceneHtml.`;
+
+  const prompt = `TARGET VIDEO CONFIG: Duration=${totalDur.toFixed(1)}s, AspectRatio=${aspectRatio}, Canvas=${canonicalSize.w}x${canonicalSize.h}, Region=${boxDesc}.
+${directorRulesText}
+${selectiveMixGuide}
+${layout3dGuide}${codedPromptBlock}${!director.enabled && box && box.wPct < 48 ? '\nNarrow column: keep slot titles 2-3 words, vertical templates.' : ''}${regenGuideBlock}
+
 STRICT REQUIREMENT: Use ONLY the exact verbatim words present in the spoken script below for EVERY visible title, slot label, and text element — do NOT add or invent ANY extra text, headings, translations, or filler words.${preservedHintsBlock}
 
 Spoken Script:
@@ -2517,7 +3146,7 @@ Return ONLY valid JSON:`;
 
   let parsed: RawExplainerPlan | null = null;
   let modelUsed: string | undefined;
-  const temperature = isRegenerate ? 0.85 : 0.25;
+  const temperature = isRegenerate ? 0.88 : 0.45;
 
   const tryGroqModel = async (groq: Groq, model: string): Promise<RawExplainerPlan | null> => {
     const isGptOss = model.startsWith('openai/gpt-oss');
@@ -2563,7 +3192,7 @@ Return ONLY valid JSON:`;
 
   let lastGroqNote = '';
 
-  // 0. OpenRouter Direct Path: Use google/gemini-2.5-flash when OPENROUTER_API_KEY or sk-or- key is configured
+  // 0. OpenRouter Direct Path: Use Gemini Flash with static system prefix + sticky session_id for Prompt Caching
   const extractOpenRouterContent = (orData: any): string => {
     const content = orData?.choices?.[0]?.message?.content;
     if (typeof content === 'string') return content.trim();
@@ -2576,21 +3205,43 @@ Return ONLY valid JSON:`;
     return '';
   };
 
+  let lastUsageCostUsd = 0;
+
+  const computeUsageCostUsd = (orModel: string, usage: any): number => {
+    const rawUsd = Number(usage?.cost);
+    if (Number.isFinite(rawUsd) && rawUsd > 0) return rawUsd;
+    const pTok = Math.max(0, Number(usage?.prompt_tokens) || 0);
+    const cTok = Math.max(0, Number(usage?.completion_tokens) || 0);
+    const cachedTok = Math.max(
+      0,
+      Number(usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens) || 0
+    );
+    const uncachedIn = Math.max(0, pTok - cachedTok);
+    if (orModel.startsWith('anthropic/')) {
+      return (uncachedIn * 3.0 + cachedTok * 0.3 + cTok * 15.0) / 1_000_000;
+    }
+    return (pTok * 0.5 + cTok * 3.0) / 1_000_000;
+  };
+
   const tryOpenRouterModel = async (
     orKey: string,
     orModel: string,
     withStructuredParams: boolean
-  ): Promise<{ cand: RawExplainerPlan | null; status: number; errDetail?: string }> => {
+  ): Promise<{ cand: RawExplainerPlan | null; status: number; errDetail?: string; costUsd?: number }> => {
+    const isAnthropicModel = orModel.startsWith('anthropic/');
     const payload: Record<string, any> = {
       model: orModel,
+      session_id: useCodedMotion
+        ? 'playvear_claude_coded_motion_v1'
+        : 'playvear_motion_explainer_static_v2',
       messages: [
         { role: 'system', content: systemInstruction },
         { role: 'user', content: prompt },
       ],
       temperature,
-      max_tokens: 8192,
+      max_tokens: useCodedMotion ? 16384 : 8192,
     };
-    if (withStructuredParams) {
+    if (withStructuredParams && !isAnthropicModel) {
       payload.response_format = { type: 'json_object' };
       payload.reasoning = { effort: 'low' };
     }
@@ -2602,9 +3253,10 @@ Return ONLY valid JSON:`;
         'Authorization': `Bearer ${orKey}`,
         'HTTP-Referer': process.env.APP_URL || 'https://playvear.app',
         'X-Title': 'PlayVear Labs Motion Explainer',
+        'x-session-id': payload.session_id,
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(useCodedMotion ? 90000 : 45000),
     });
 
     if (!orResp.ok) {
@@ -2617,48 +3269,70 @@ Return ONLY valid JSON:`;
     }
 
     const orData: any = await orResp.json();
+    const usage = orData?.usage;
+    const costUsd = usage ? computeUsageCostUsd(orModel, usage) : 0;
+    if (usage) {
+      const cached = usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens ?? 0;
+      console.log(
+        `[MotionExplainer] OpenRouter ${orModel} tokens: prompt=${usage.prompt_tokens ?? '?'} (cached=${cached}), completion=${usage.completion_tokens ?? '?'}, cost=$${costUsd.toFixed(4)}`
+      );
+    }
     const orText = extractOpenRouterContent(orData);
     const orCand = parseJson(orText);
-    return { cand: orCand, status: orResp.status };
+    return { cand: orCand, status: orResp.status, costUsd };
   };
 
   if (!parsed && openrouterKeyPool.length > 0) {
-    const preferredOpenRouterModels = [
+    const preferredClaudeSonnetModels = [
+      'anthropic/claude-sonnet-4.6',
+      'anthropic/claude-sonnet-4.5',
+      'anthropic/claude-sonnet-4',
+      'anthropic/claude-3.7-sonnet',
+      'anthropic/claude-3.5-sonnet',
+    ];
+    const preferredGeminiModels = [
       'google/gemini-3-flash-preview',
       'google/gemini-3.5-flash-lite',
       'google/gemini-3.1-flash-lite',
       'google/gemini-2.5-flash-lite',
       'google/gemini-3.8-flash',
     ];
-    let openRouterModels = [...preferredOpenRouterModels];
-    try {
-      const catResp = await fetch('https://openrouter.ai/api/v1/models', {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (catResp.ok) {
-        const catJson: any = await catResp.json();
-        const activeIds: string[] = Array.isArray(catJson?.data)
-          ? catJson.data.map((m: any) => String(m?.id || ''))
-          : [];
-        if (activeIds.length > 0) {
-          const activeSet = new Set(activeIds);
-          const dynamicGeminiFlash = activeIds.filter(
-            (id) =>
-              id.startsWith('google/gemini-') &&
-              /flash/i.test(id) &&
-              !/image|batch|free|omni|audio/i.test(id)
-          );
-          const prioritized = [
-            ...preferredOpenRouterModels.filter((id) => activeSet.has(id)),
-            ...dynamicGeminiFlash.filter((id) => !preferredOpenRouterModels.includes(id)),
-          ];
-          if (prioritized.length > 0) {
-            openRouterModels = prioritized;
-          }
-        }
+    let openRouterModels = useCodedMotion
+      ? [...preferredClaudeSonnetModels, ...preferredGeminiModels]
+      : [...preferredGeminiModels, ...preferredClaudeSonnetModels];
+
+    const activeIds = await fetchActiveOpenRouterModelIds();
+    if (activeIds.length > 0) {
+      const activeSet = new Set(activeIds);
+      const dynamicSonnet = activeIds
+        .filter(
+          (id) =>
+            /^anthropic\/claude-.*sonnet/i.test(id) &&
+            !/:thinking|:beta|:free/i.test(id)
+        )
+        .sort()
+        .reverse();
+      const dynamicGeminiFlash = activeIds.filter(
+        (id) =>
+          id.startsWith('google/gemini-') &&
+          /flash/i.test(id) &&
+          !/image|batch|free|omni|audio/i.test(id)
+      );
+
+      const prioritizedClaude = [
+        ...preferredClaudeSonnetModels.filter((id) => activeSet.has(id)),
+        ...dynamicSonnet.filter((id) => !preferredClaudeSonnetModels.includes(id)),
+      ];
+      const prioritizedGemini = [
+        ...preferredGeminiModels.filter((id) => activeSet.has(id)),
+        ...dynamicGeminiFlash.filter((id) => !preferredGeminiModels.includes(id)),
+      ];
+      const merged = useCodedMotion
+        ? [...prioritizedClaude, ...prioritizedGemini]
+        : [...prioritizedGemini, ...prioritizedClaude];
+      if (merged.length > 0) {
+        openRouterModels = merged;
       }
-    } catch {
-      // Non-fatal: fall back to verified active list
     }
 
     orLoop: for (let oIdx = 0; oIdx < openrouterKeyPool.length; oIdx++) {
@@ -2666,7 +3340,7 @@ Return ONLY valid JSON:`;
       for (const orModel of openRouterModels) {
         try {
           console.log(`[MotionExplainer] Calling ${orModel} via OpenRouter (key #${oIdx + 1})...`);
-          let result = await tryOpenRouterModel(orKey, orModel, true);
+          let result = await tryOpenRouterModel(orKey, orModel, !orModel.startsWith('anthropic/'));
           if (!result.cand && result.status === 400) {
             console.warn(
               `[MotionExplainer] OpenRouter ${orModel} returned 400 with strict params, retrying plain JSON prompt...`
@@ -2677,6 +3351,7 @@ Return ONLY valid JSON:`;
           if (result.cand && (totalDur < 12 || (result.cand.scenes?.length || 0) >= 2)) {
             parsed = result.cand;
             modelUsed = `${orModel} (OpenRouter)`;
+            lastUsageCostUsd = Number(result.costUsd) || 0;
             console.log(
               `[MotionExplainer] OpenRouter ${orModel} succeeded (${result.cand.scenes?.length || 0} scenes).`
             );
@@ -2762,10 +3437,59 @@ Return ONLY valid JSON:`;
     modelUsed,
   };
 
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const round4 = (n: number) => Math.round(n * 10000) / 10000;
+
+  let billing: MotionExplainerPlanBilling;
   if (!parsed) {
-    console.warn(`[MotionExplainer] Fallback builder used (${lastGroqNote || 'no keys'}).`);
-    return buildFallbackExplainerPlan(cleanWords, aspectRatio, totalDur, director, normalizeOptions);
+    billing = {
+      mode: 'fallback',
+      apiCostUsd: 0,
+      apiCostCredits: 0,
+      chargeCredits: EXPLAINER_GEMINI_CREDITS,
+      profitCredits: EXPLAINER_GEMINI_CREDITS,
+    };
+  } else if (modelUsed.startsWith('anthropic/')) {
+    const safeCostUsd = round4(
+      lastUsageCostUsd > 0.001
+        ? lastUsageCostUsd
+        : (3800 * 3.0 + Math.max(2500, cleanWords.length * 40) * 15.0) / 1_000_000
+    );
+    const apiCostCredits = round2(safeCostUsd * CREDITS_PER_USD);
+    const chargeCredits = Math.max(
+      EXPLAINER_GEMINI_CREDITS,
+      round2(apiCostCredits * (1 + CLAUDE_SONNET_PROFIT_MARGIN))
+    );
+    billing = {
+      mode: 'motion_graphics_claude',
+      apiCostUsd: safeCostUsd,
+      apiCostCredits,
+      chargeCredits,
+      profitCredits: round2(Math.max(0, chargeCredits - apiCostCredits)),
+    };
+  } else {
+    billing = {
+      mode: 'explainer_gemini',
+      apiCostUsd: round4(EXPLAINER_GEMINI_COST_CREDITS / CREDITS_PER_USD),
+      apiCostCredits: EXPLAINER_GEMINI_COST_CREDITS,
+      chargeCredits: EXPLAINER_GEMINI_CREDITS,
+      profitCredits: round2(EXPLAINER_GEMINI_CREDITS - EXPLAINER_GEMINI_COST_CREDITS),
+    };
   }
 
-  return normalizeExplainerPlan(parsed, cleanWords, aspectRatio, totalDur, director, normalizeOptions);
+  if (!parsed) {
+    console.warn(`[MotionExplainer] Fallback builder used (${lastGroqNote || 'no keys'}).`);
+    const fb = buildFallbackExplainerPlan(cleanWords, aspectRatio, totalDur, director, normalizeOptions);
+    return { ...fb, billing };
+  }
+
+  const finalPlan = normalizeExplainerPlan(
+    parsed,
+    cleanWords,
+    aspectRatio,
+    totalDur,
+    director,
+    normalizeOptions
+  );
+  return { ...finalPlan, billing };
 }

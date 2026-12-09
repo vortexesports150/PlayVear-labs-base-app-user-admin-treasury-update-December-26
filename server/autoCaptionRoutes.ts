@@ -47,6 +47,10 @@ import {
   writeRoundedRectMaskPgm,
 } from '../src/auto-caption/server/motionExplainerRenderer';
 import {
+  prepareCodedMotionOverlays,
+  PreparedCodedMotionOverlay,
+} from '../src/auto-caption/server/codedMotionRenderer';
+import {
   resolveExplainerDirectorConfig,
   resolveSceneDirectorFrame,
   getCanonicalCanvasSize,
@@ -3133,9 +3137,14 @@ export function registerAutoCaptionRoutes(
           ? body.preservedSlotHints.slice(0, 15)
           : undefined,
       });
-      const { modelUsed: _omittedModel, generationSource: _omittedSource, ...publicPlan } = plan;
+      const {
+        modelUsed: _omittedModel,
+        generationSource: _omittedSource,
+        billing,
+        ...publicPlan
+      } = plan;
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ success: true, plan: publicPlan }));
+      res.end(JSON.stringify({ success: true, plan: publicPlan, billing }));
     } catch (err: any) {
       console.error('Motion explainer plan error:', err);
       const msg = err instanceof Error ? err.message : String(err);
@@ -3227,7 +3236,7 @@ export function registerAutoCaptionRoutes(
         return;
       }
 
-      const isLarge = Boolean(body.isLarge);
+      const isLarge = body.isLarge !== false;
       const widthPx = Number(body.widthPx) || 0;
       const heightPx = Number(body.heightPx) || 0;
       const aspectRatio = typeof body.aspectRatio === 'string' ? body.aspectRatio.trim() : '1:1';
@@ -4228,6 +4237,7 @@ export function registerAutoCaptionRoutes(
         let ass = '';
         let aiPlan: any = null;
         let preparedExplainerIcons: PreparedExplainerIconOverlay[] = [];
+        let preparedCodedOverlays: PreparedCodedMotionOverlay[] = [];
         const ovIntervals = preparedOverlays.map((o) => ({ start: o.start, end: o.end }));
 
         let pipMaskPath: string | null = null;
@@ -4270,6 +4280,19 @@ export function registerAutoCaptionRoutes(
             );
           }
           const explainerPlan = style.motionExplainerPlan;
+          const codedRes = await prepareCodedMotionOverlays({
+            plan: explainerPlan,
+            box: style?.motionExplainerBox,
+            videoWidth: tw,
+            videoHeight: th,
+            videoDuration: videoDuration || 0,
+            tempPaths: tempExplainerPaths,
+            renderId,
+            directorConfig: explainerDirector,
+            useGreenScreen: isGreenScreenMode,
+            behindPresenter: behindPresenterFlag,
+          });
+          preparedCodedOverlays = codedRes.overlays;
           ass = generateMotionExplainerAss(
             explainerPlan,
             style?.motionExplainerBox,
@@ -4280,7 +4303,9 @@ export function registerAutoCaptionRoutes(
             videoDuration || undefined,
             explainerDirector,
             isGreenScreenMode,
-            behindPresenterFlag
+            behindPresenterFlag,
+            codedRes.renderedSceneIds,
+            noCaptions
           );
           preparedExplainerIcons = await collectMotionExplainerIconOverlays(
             explainerPlan,
@@ -4292,7 +4317,8 @@ export function registerAutoCaptionRoutes(
             renderId,
             explainerDirector,
             isGreenScreenMode,
-            behindPresenterFlag
+            behindPresenterFlag,
+            codedRes.renderedSceneIds
           );
 
           const maxDur =
@@ -4615,12 +4641,12 @@ export function registerAutoCaptionRoutes(
             const e = Math.max(s + 0.15, ic.end);
             const span = e - s;
             const motion = ic.motion || 'pop_bounce';
-            const inD = Math.min(0.045, span * 0.14);
+            const inD = Math.min(0.04, span * 0.15);
             const motionD =
               motion === 'draw_wipe'
-                ? Math.min(0.16, span * 0.28)
-                : Math.min(0.14, span * 0.25);
-            const outD = Math.min(0.12, span * 0.22);
+                ? Math.min(0.08, span * 0.25)
+                : Math.min(0.06, span * 0.22);
+            const outD = Math.min(0.04, span * 0.15);
             const sStr = s.toFixed(3);
             const eStr = e.toFixed(3);
             const inDStr = inD.toFixed(3);
@@ -4631,31 +4657,56 @@ export function registerAutoCaptionRoutes(
             const wPx = Math.max(16, Math.round((ic.widthPx || ic.sizePx) / 2) * 2);
             const hPx = Math.max(16, Math.round((ic.heightPx || ic.sizePx) / 2) * 2);
             const icTrimDur = (span + 0.3).toFixed(3);
+            const scaleExpr = ic.coverFill
+              ? `scale=${wPx}:${hPx}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${wPx}:${hPx}`
+              : `scale=${wPx}:${hPx}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,pad=${wPx}:${hPx}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
 
             parts.push(
-              `[${inputIdx}:v]format=rgba,scale=${wPx}:${hPx}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,pad=${wPx}:${hPx}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${icTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),fade=t=in:st=${sStr}:d=${inDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1[${icLabel}]`
+              `[${inputIdx}:v]format=rgba,${scaleExpr},loop=loop=-1:size=1:start=0,fps=30,trim=duration=${icTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),fade=t=in:st=${sStr}:d=${inDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1[${icLabel}]`
             );
 
             let xExpr = `${ic.x}`;
             let yExpr = `${ic.y}`;
             const easeOutExpr = `pow(max(0\\,1-(t-${sStr})/${motionDStr})\\,2)`;
             if (motion === 'float_drift') {
-              yExpr = `${ic.y}+if(lt(t,${motionEndStr}),round(14*${easeOutExpr}),0)+round(8*sin((t-${sStr})*2.8))`;
+              yExpr = `${ic.y}+if(lt(t,${motionEndStr}),round(48*${easeOutExpr}),0)+round(12*sin((t-${sStr})*2.6))`;
             } else if (motion === 'slide_in') {
-              xExpr = `${ic.x}+if(lt(t,${motionEndStr}),round(28*${easeOutExpr}),0)`;
+              xExpr = `${ic.x}+if(lt(t,${motionEndStr}),round(75*${easeOutExpr}),0)`;
             } else if (motion === 'pulse_glow') {
-              yExpr = `${ic.y}+round(4*sin((t-${sStr})*5.2))`;
+              yExpr = `${ic.y}+round(8*sin((t-${sStr})*3.8))`;
             } else if (motion === 'spin_settle') {
-              yExpr = `${ic.y}+if(lt(t,${motionEndStr}),round(-14*sin(((t-${sStr})/${motionDStr})*3.1416)),0)`;
+              yExpr = `${ic.y}+if(lt(t,${motionEndStr}),round(-36*sin(((t-${sStr})/${motionDStr})*3.1416)),0)`;
+              xExpr = `${ic.x}+if(lt(t,${motionEndStr}),round(24*${easeOutExpr}),0)`;
             } else if (motion === 'draw_wipe') {
-              xExpr = `${ic.x}-if(lt(t,${motionEndStr}),round(22*${easeOutExpr}),0)`;
+              xExpr = `${ic.x}-if(lt(t,${motionEndStr}),round(52*${easeOutExpr}),0)`;
             } else {
               // pop_bounce default
-              yExpr = `${ic.y}+if(lt(t,${motionEndStr}),round(14*${easeOutExpr}),0)`;
+              yExpr = `${ic.y}+if(lt(t,${motionEndStr}),round(54*${easeOutExpr}-12*sin(((t-${sStr})/${motionDStr})*6.28)),0)`;
             }
 
             parts.push(
               `[${curLabel}][${icLabel}]overlay=x='${xExpr}':y='${yExpr}':enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0[${nextLabel}]`
+            );
+            curLabel = nextLabel;
+          });
+
+          const codedBaseInputIdx = startInputIdx + preparedExplainerIcons.length;
+          preparedCodedOverlays.forEach((cm, idx) => {
+            const inputIdx = codedBaseInputIdx + idx;
+            const cmLabel = `expcm_${idx}`;
+            const nextLabel = `v_expcm_${idx}`;
+            const s = Math.max(0, cm.start);
+            const e = Math.max(s + 0.15, cm.end);
+            const sStr = s.toFixed(3);
+            const eStr = e.toFixed(3);
+            const wPx = Math.max(32, Math.round(cm.widthPx / 2) * 2);
+            const hPx = Math.max(32, Math.round(cm.heightPx / 2) * 2);
+
+            parts.push(
+              `[${inputIdx}:v]fps=30,scale=${wPx}:${hPx}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+(${sStr}/TB)[${cmLabel}]`
+            );
+            parts.push(
+              `[${curLabel}][${cmLabel}]overlay=x=${cm.x}:y=${cm.y}:enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0[${nextLabel}]`
             );
             curLabel = nextLabel;
           });
@@ -5213,9 +5264,15 @@ export function registerAutoCaptionRoutes(
           preparedExplainerIcons.forEach((ic) => {
             ffmpegArgs.push('-threads', '1', '-i', ic.filePath);
           });
+          preparedCodedOverlays.forEach((cm) => {
+            ffmpegArgs.push('-threads', '1', '-i', cm.filePath);
+          });
 
           if (hasSfx) {
-            const sfxInputIdx = explainerIconStartInputIdx + preparedExplainerIcons.length;
+            const sfxInputIdx =
+              explainerIconStartInputIdx +
+              preparedExplainerIcons.length +
+              preparedCodedOverlays.length;
             ffmpegArgs.push('-i', sfxWavPath);
             if (hasSourceAudio) {
               filterParts.push(
@@ -5425,6 +5482,7 @@ export function registerAutoCaptionRoutes(
             preparedOverlays.length > 0 ||
             preparedEmojis.length > 0 ||
             preparedExplainerIcons.length > 0 ||
+            preparedCodedOverlays.length > 0 ||
             Boolean(normalCloseupStage) ||
             normalHasPip
           ) {
@@ -5447,7 +5505,7 @@ export function registerAutoCaptionRoutes(
             filterParts.push(...emParts);
 
             let postAssLabel = 'v_ass';
-            if (preparedExplainerIcons.length > 0) {
+            if (preparedExplainerIcons.length > 0 || preparedCodedOverlays.length > 0) {
               filterParts.push(`[${emLastLabel}]format=yuv420p,${assFilterSpec}[v_ass]`);
               const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
                 'v_ass',
@@ -5476,7 +5534,10 @@ export function registerAutoCaptionRoutes(
               const cropX = Math.max(0, Math.round((tw - cropW) / 2));
               const cropY = Math.max(0, Math.min(th - cropH, Math.round(th * 0.02)));
 
-              const pipMaskInputIdx = explainerIconStartInputIdx + preparedExplainerIcons.length;
+              const pipMaskInputIdx =
+                explainerIconStartInputIdx +
+                preparedExplainerIcons.length +
+                preparedCodedOverlays.length;
               const pipEnable = ivs
                 .map((iv) => `between(t,${iv.start.toFixed(3)},${iv.end.toFixed(3)})`)
                 .join('+');
@@ -5513,6 +5574,9 @@ export function registerAutoCaptionRoutes(
             preparedExplainerIcons.forEach((ic) => {
               ffmpegArgs.push('-threads', '1', '-i', ic.filePath);
             });
+            preparedCodedOverlays.forEach((cm) => {
+              ffmpegArgs.push('-threads', '1', '-i', cm.filePath);
+            });
             if (normalHasPip && pipMaskPath) {
               ffmpegArgs.push('-threads', '1', '-i', pipMaskPath);
             }
@@ -5525,6 +5589,7 @@ export function registerAutoCaptionRoutes(
             const sfxInputIdx =
               explainerIconStartInputIdx +
               preparedExplainerIcons.length +
+              preparedCodedOverlays.length +
               (normalHasPip ? 1 : 0);
             ffmpegArgs.push('-i', sfxWavPath);
             if (hasSourceAudio) {

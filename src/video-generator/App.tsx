@@ -30,7 +30,7 @@ import {
   HelpCircle,
   Shield,
 } from 'lucide-react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot, getDocFromServer } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { useBackButton } from '../utils/backHandler';
 import {
@@ -52,6 +52,7 @@ import {
   getUserVerifiedAvatars,
   VERIFIED_AVATARS_EVENT,
   UserVerifiedAvatarsData,
+  CREDITS_SYNCED_EVENT,
 } from '../lib/firebase';
 import { PlayvearIcon } from '../components/PlayvearIcon';
 import { ApiStatusModal } from './components/ApiStatusModal';
@@ -112,6 +113,7 @@ export interface VideoGeneratorProps {
   initialAudio?: string | null;
   initialAudioName?: string;
   initialScript?: string;
+  userCredit?: number;
   hasActiveAccessPass?: boolean;
   accessPassTierRank?: number;
   onOpenAccessPass?: () => void;
@@ -122,6 +124,7 @@ export default function VideoGeneratorScreen({
   initialAudio,
   initialAudioName,
   initialScript,
+  userCredit: parentUserCredit,
   hasActiveAccessPass,
   accessPassTierRank,
   onOpenAccessPass,
@@ -136,9 +139,9 @@ export default function VideoGeneratorScreen({
         if (gu && gu.email) {
           return {
             id: gu.uid || 'google_user',
-            name: gu.displayName || gu.email.split('@')[0],
+            name: gu.name || gu.displayName || gu.email.split('@')[0],
             email: gu.email,
-            photoUrl: gu.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+            photoUrl: gu.avatar || gu.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
             provider: 'google',
             signedInAt: new Date().toISOString(),
           };
@@ -161,9 +164,9 @@ export default function VideoGeneratorScreen({
           if (gu && gu.email) {
             setCurrentUser({
               id: gu.uid || 'google_user',
-              name: gu.displayName || gu.email.split('@')[0],
+              name: gu.name || gu.displayName || gu.email.split('@')[0],
               email: gu.email,
-              photoUrl: gu.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+              photoUrl: gu.avatar || gu.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
               provider: 'google',
               signedInAt: new Date().toISOString(),
             });
@@ -1139,37 +1142,125 @@ export default function VideoGeneratorScreen({
     await downloadVideoByUrl(currentVideoUrl);
   };
 
-  // Track live Firebase Auth UID before attaching private Firestore listeners
+  // Track live Firebase Auth UID and keep currentUser synced in same tab
   const [firebaseAuthUid, setFirebaseAuthUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseAuthUid(fbUser?.uid ?? null);
+      if (fbUser) {
+        setCurrentUser((prev) => {
+          if (prev && prev.id === fbUser.uid) return prev;
+          return {
+            id: fbUser.uid,
+            name: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
+            email: fbUser.email || '',
+            photoUrl: fbUser.photoURL || prev?.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+            provider: 'google',
+            signedInAt: new Date().toISOString(),
+          };
+        });
+      }
     });
     return () => unsub();
   }, []);
 
   // Real-time Firestore Credit Sync for Video Generator
-  const [userCredit, setUserCredit] = useState<number>(0);
+  const [userCredit, setUserCredit] = useState<number>(() =>
+    typeof parentUserCredit === 'number' ? parentUserCredit : 0
+  );
+
+  useEffect(() => {
+    if (typeof parentUserCredit === 'number') {
+      setUserCredit(parentUserCredit);
+    }
+  }, [parentUserCredit]);
+
   useEffect(() => {
     if (!currentUser?.id || !firebaseAuthUid || currentUser.id !== firebaseAuthUid) {
-      if (!currentUser?.id) setUserCredit(0);
+      if (!currentUser?.id && typeof parentUserCredit !== 'number') setUserCredit(0);
       return;
     }
     const uid = currentUser.id;
+    const userRef = doc(db, 'users', uid);
+    let isDisposed = false;
+    let lastFetchAt = 0;
+
+    const applyCreditDoc = (data: Record<string, any>) => {
+      if (isDisposed) return;
+      if (typeof data.credits === 'number') {
+        setUserCredit(roundCredits(data.credits));
+      } else if (typeof data.credit === 'number') {
+        setUserCredit(roundCredits(data.credit));
+      }
+    };
+
+    const refreshFromServer = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastFetchAt < 1500) return;
+      lastFetchAt = now;
+      getDocFromServer(userRef)
+        .then((snap) => {
+          if (!isDisposed && snap.exists()) {
+            applyCreditDoc(snap.data() as Record<string, any>);
+          }
+        })
+        .catch(() => {});
+    };
+
+    refreshFromServer(true);
+
     const unsubscribe = onSnapshot(
-      doc(db, 'users', uid),
+      userRef,
       (docSnap) => {
         if (docSnap.exists()) {
-          const data = docSnap.data();
-          if (typeof data.credits === 'number') setUserCredit(data.credits);
+          applyCreditDoc(docSnap.data() as Record<string, any>);
         }
       },
       (error) => {
         handleFirestoreError(error, OperationType.GET, `users/${uid}`);
       }
     );
-    return () => unsubscribe();
-  }, [currentUser?.id, firebaseAuthUid]);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshFromServer();
+      }
+    };
+
+    const handleForceRefresh = () => {
+      refreshFromServer(true);
+    };
+
+    const handleCreditsSyncedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string; credits?: number }>).detail;
+      if (detail?.uid === uid && typeof detail.credits === 'number') {
+        setUserCredit(roundCredits(detail.credits));
+      }
+    };
+
+    const periodicTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshFromServer(true);
+      }
+    }, 15000);
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleForceRefresh);
+    window.addEventListener('playvear-refresh-credits', handleForceRefresh);
+    window.addEventListener(CREDITS_SYNCED_EVENT, handleCreditsSyncedEvent);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      isDisposed = true;
+      unsubscribe();
+      window.clearInterval(periodicTimer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleForceRefresh);
+      window.removeEventListener('playvear-refresh-credits', handleForceRefresh);
+      window.removeEventListener(CREDITS_SYNCED_EVENT, handleCreditsSyncedEvent);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [currentUser?.id, firebaseAuthUid, parentUserCredit]);
 
   // Pricing Settings for estimation
   const [pricingSettings, setPricingSettings] = useState<{ heygenRate: number; heygen1080pRate: number; heygen2kRate: number; v4CharRate: number }>({
@@ -2301,6 +2392,7 @@ export default function VideoGeneratorScreen({
                   src={preset.imagePath}
                   alt={`${preset.title} visual sample`}
                   referrerPolicy="no-referrer"
+                  decoding="async"
                   className="w-full flex-1 object-cover object-top"
                 />
 

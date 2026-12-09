@@ -5,6 +5,7 @@ import {
   AppStep,
   ExplainerAssetGenerateRequest,
   ImageOverlayItem,
+  MotionExplainerPlanBilling,
   SubtitleStyle,
   WordItem,
 } from './types';
@@ -15,6 +16,7 @@ import { resolveOverlayIntervals } from './utils/overlayHelper';
 import { getApiUrl } from '../utils/apiUrl';
 
 import { UploadStep } from './components/UploadStep';
+import { HistoryVoicePickerModal, HistoryVoicePickMode } from './components/HistoryVoicePickerModal';
 import { TranscribingStep } from './components/TranscribingStep';
 import { TextReviewStep } from './components/TextReviewStep';
 import { StyleStep } from './components/StyleStep';
@@ -29,6 +31,9 @@ import { getRecommendedStyleForAspectRatio, buildVideoMetadata, overrideVideoAsp
 import {
   adaptExplainerBoxToAspectRatio,
   adaptExplainerPlanToAspectRatio,
+  estimateMotionExplainerPlanRate,
+  EXPLAINER_GEMINI_COST_CREDITS,
+  EXPLAINER_GEMINI_CREDITS,
   getDefaultExplainerBoxForAspect,
 } from './utils/motionExplainerLayout';
 import {
@@ -42,13 +47,21 @@ import { safeFetchJson, wakeUpConnection } from './utils/apiClient';
 import { uploadVideoDirect } from './utils/videoUploader';
 import { uploadJsonToR2 } from '../utils/r2Upload';
 import {
+  deductUserCredits,
   holdUserCreditsUpfront,
+  getLiveUserCreditsFromServer,
   UpfrontCreditHold,
   getUserAutoCaptionFreeUsed,
   incrementAutoCaptionFreeUsed,
   saveGenerationHistory,
 } from '../lib/firebase';
-import { saveVideoToDevice, SaveVideoInput } from '../services/historyStorage';
+import {
+  getAllVoicesFromDevice,
+  HistoryVoiceItem,
+  saveVideoToDevice,
+  SaveVideoInput,
+} from '../services/historyStorage';
+import { generateSrtContent, parseSrtToWordTimestamps } from '../utils/subtitleGenerator';
 import {
   LoadedRecentProject,
   invalidateRecentProjectVideoCache,
@@ -87,6 +100,7 @@ export interface AutoCaptionAppProps {
     audioBase64?: string;
     format: 'mp3' | 'wav';
     fileName: string;
+    duration?: number;
     autoMotionExplainer?: boolean;
     scriptText?: string;
     wordTimestamps?: Array<{ id?: string; word: string; start: number; end: number }>;
@@ -185,6 +199,12 @@ export default function App({
   const offerCacheRef = React.useRef<{ sig: string; offers: NonNullable<SubtitleStyle['offerCues']> } | null>(null);
   const podcastCacheRef = React.useRef<{ sig: string; turns: NonNullable<SubtitleStyle['podcastTurns']> } | null>(null);
   const explainerPlanCacheRef = React.useRef<Record<string, NonNullable<SubtitleStyle['motionExplainerPlan']>>>({});
+  const [pendingUploadPicker, setPendingUploadPicker] = useState<{
+    file: File;
+    isAudioFile: boolean;
+    detectedDuration: number;
+    voices: HistoryVoiceItem[];
+  } | null>(null);
 
   const getWordIdsSig = (list: WordItem[]) =>
     list.map((w) => `${w.id}:${w.word}`).join('|');
@@ -225,7 +245,7 @@ export default function App({
     const updatedCache: Record<string, NonNullable<SubtitleStyle['aiCaptionPlan']>> = {};
     const aspect = getCurrentAspectType();
     Object.entries(aiPlanCacheRef.current).forEach(([k, plan]) => {
-      const remapped = remapAiPlanWords(plan, nextWords);
+      const remapped = remapAiPlanWords(plan as any, nextWords);
       const nextKey = getWordsSignature(
         nextWords,
         aspect,
@@ -545,17 +565,9 @@ export default function App({
     const isPaidRegenerate = Boolean(hasGeneratedBefore);
     const regenCharge = isPaidRegenerate ? Math.round(aiRegenRate * 100) / 100 : 0;
 
-    if (regenCharge > 0) {
-      if (!userId) {
-        setAiAnalyzeError('Please sign in with Google to generate another AI caption variation.');
-        onOpenAuthModal?.();
-        return;
-      }
-    } else if (aiCaptionRate > 0 && userCredits < aiCaptionRate) {
-      setAiAnalyzeError(
-        `AI Animated Caption requires ${aiCaptionRate.toFixed(2)} Credits. Current balance: ${userCredits.toFixed(2)} Credits.`
-      );
-      onOpenAddCredits?.();
+    if (!userId && (regenCharge > 0 || aiCaptionRate > 0)) {
+      setAiAnalyzeError('Please sign in with Google to generate an AI caption variation.');
+      onOpenAuthModal?.();
       return;
     }
 
@@ -564,6 +576,22 @@ export default function App({
     let creditHold: UpfrontCreditHold | null = null;
 
     try {
+      // Check live database balance directly for initial free-pass-covered AI preview or paid regenerate
+      if (regenCharge === 0 && aiCaptionRate > 0 && userId) {
+        const liveRes = await getLiveUserCreditsFromServer(userId);
+        if (!liveRes.ok) {
+          setAiAnalyzeError(GENERIC_USER_ERROR);
+          return;
+        }
+        if (liveRes.credits < aiCaptionRate) {
+          setAiAnalyzeError(
+            `AI Animated Caption requires ${aiCaptionRate.toFixed(2)} Credits. Current balance: ${liveRes.credits.toFixed(2)} Credits.`
+          );
+          onOpenAddCredits?.();
+          return;
+        }
+      }
+
       // Upfront atomic balance check & deduction immediately on clicking Regenerate
       if (regenCharge > 0 && userId) {
         creditHold = await holdUserCreditsUpfront(userId, regenCharge);
@@ -682,7 +710,12 @@ export default function App({
     }
   };
 
-  const EXPLAINER_REGEN_RATE = 3.00;
+  const isClaudeMotionGraphicsMode =
+    style.motionExplainerDirector?.claudeCodedMotion !== false;
+  const EXPLAINER_REGEN_RATE = estimateMotionExplainerPlanRate(
+    words.length,
+    isClaudeMotionGraphicsMode
+  );
   const EXPLAINER_ASSET_UNIT_RATE = 1.00;
   const EXPLAINER_ASSET_UNIT_COST = 0.60;
 
@@ -702,8 +735,9 @@ export default function App({
     const gsFlag = Boolean(style.useGreenScreen);
     const lockStaticFlag = Boolean(dir?.lockStaticPresenter);
     const use3dFlag = Boolean(dir?.use3dLayouts);
+    const codedFlag = dir?.claudeCodedMotion !== false;
     const dirEnabledFlag = dir?.enabled !== false;
-    return `${targetAspect}::dir=${dirEnabledFlag}::mix=${mixFlag}::3d=${use3dFlag}::gs=${gsFlag}::static=${lockStaticFlag}::${getWordIdsSig(words)}`;
+    return `${targetAspect}::dir=${dirEnabledFlag}::coded=${codedFlag}::mix=${mixFlag}::3d=${use3dFlag}::gs=${gsFlag}::static=${lockStaticFlag}::${getWordIdsSig(words)}`;
   };
 
   const requestMotionExplainerPlan = async (forceRegenerate = true) => {
@@ -737,13 +771,6 @@ export default function App({
       onOpenAuthModal?.();
       return;
     }
-    if (userCredits < planCharge) {
-      setExplainerAnalyzeError(
-        `${actionLabel} AI Motion Graphics requires ${planCharge.toFixed(2)} Credits. Current balance: ${userCredits.toFixed(2)} Credits.`
-      );
-      onOpenAddCredits?.();
-      return;
-    }
 
     setExplainerAnalyzing(true);
     setExplainerAnalyzeError(null);
@@ -765,15 +792,38 @@ export default function App({
       }
 
       const preservedSlotHints = buildPreservedSlotHints(mergedSavedAssets);
-      const isActualRegen = Boolean(forceRegenerate && hasGeneratedBefore);
-      const variationSeed = isActualRegen
+      const isActualRegenerate = Boolean(forceRegenerate && hasGeneratedBefore);
+      const variationSeed = isActualRegenerate
         ? explainerRegenSeedRef.current++ + (Date.now() % 997)
         : 1;
+      const currentActivePlan =
+        style.motionExplainerPlan || explainerPlanCacheRef.current[cacheKey];
+      const previousPlanHint =
+        isActualRegenerate && currentActivePlan?.scenes?.length
+          ? {
+              recommendedTheme: currentActivePlan.recommendedTheme,
+              recommendedFont: currentActivePlan.recommendedFont,
+              scenes: currentActivePlan.scenes.slice(0, 14).map((sc) => ({
+                title: sc.title,
+                template: sc.template,
+                paletteId: sc.paletteId,
+                shotMode: sc.shotMode,
+                fontFamily: sc.fontFamily,
+                enterAnim: sc.enterAnim,
+                layout3d: sc.layout3d,
+                slotIconIds: (sc.slots || [])
+                  .map((sl) => sl.iconId)
+                  .filter((id): id is string => Boolean(id))
+                  .slice(0, 6),
+              })),
+            }
+          : undefined;
 
       const { ok, data } = await safeFetchJson<{
         success?: boolean;
         errorCode?: string;
         plan?: NonNullable<SubtitleStyle['motionExplainerPlan']>;
+        billing?: MotionExplainerPlanBilling;
         error?: string;
       }>('/api/motion-explainer-plan', {
         method: 'POST',
@@ -783,8 +833,9 @@ export default function App({
           aspectRatio: targetAspect,
           duration: videoMetadata?.duration,
           box: style.motionExplainerBox,
-          isRegenerate: isActualRegen,
+          isRegenerate: isActualRegenerate,
           variationSeed,
+          ...(previousPlanHint ? { previousPlan: previousPlanHint } : {}),
           directorConfig: style.motionExplainerDirector,
           useGreenScreen: Boolean(style.useGreenScreen),
           isAudioSource: Boolean(style.isAudioSource),
@@ -799,19 +850,48 @@ export default function App({
         throw new Error(data?.error || 'Could not generate AI Motion Explainer.');
       }
 
-      // Commit upfront 3.00 Credits charge on successful LLM plan generation
-      creditHold?.commit();
+      // Settle exact billing: Gemini Explainer stays 3.00 Credits; Claude Motion Graphics charges actual API Cost + 30% Margin
+      const serverBilling = data.billing;
+      const maxAvailableBal =
+        typeof creditHold?.previousBalance === 'number' && creditHold.previousBalance > 0
+          ? creditHold.previousBalance
+          : planCharge;
+      const settledCharge =
+        serverBilling && Number.isFinite(serverBilling.chargeCredits) && serverBilling.chargeCredits > 0
+          ? Math.min(maxAvailableBal, Math.round(serverBilling.chargeCredits * 100) / 100)
+          : planCharge;
+      const settledCost =
+        serverBilling && Number.isFinite(serverBilling.apiCostCredits) && serverBilling.apiCostCredits >= 0
+          ? Math.round(serverBilling.apiCostCredits * 100) / 100
+          : isClaudeMotionGraphicsMode
+          ? Math.round((settledCharge / 1.3) * 100) / 100
+          : EXPLAINER_GEMINI_COST_CREDITS;
+      const settledProfit = Math.max(0, Math.round((settledCharge - settledCost) * 100) / 100);
+
+      if (Math.abs(settledCharge - planCharge) < 0.01) {
+        creditHold?.commit();
+      } else {
+        await creditHold?.refund('Settling exact token-based charge');
+        await deductUserCredits(userId, settledCharge);
+      }
+
+      const modeHistoryTitle =
+        serverBilling?.mode === 'motion_graphics_claude'
+          ? 'Claude Motion Graphics'
+          : isClaudeMotionGraphicsMode
+          ? 'AI Motion Graphics'
+          : 'AI Explainer (Gemini)';
 
       void saveGenerationHistory({
         id: `ac_explainer_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         type: 'auto_caption',
-        model: `Auto Caption (AI Motion Explainer ${historyActionLabel} · ${planCharge.toFixed(2)} Credits)`,
+        model: `Auto Caption (${modeHistoryTitle} ${historyActionLabel} · ${settledCharge.toFixed(2)} Credits)`,
         userId,
         userEmail: userEmail || '',
         duration: Math.round(videoMetadata?.duration || 0),
-        cost: 0.5,
-        charge: planCharge,
-        profit: planCharge - 0.5,
+        cost: settledCost,
+        charge: settledCharge,
+        profit: settledProfit,
         isPaid: true,
         status: 'completed',
       });
@@ -965,7 +1045,7 @@ export default function App({
 
           const optimized = await compressCustomSlotPng(
             data.dataUrl,
-            item.isLarge ? 1280 : 800
+            1280
           );
 
           setStyle((prev) => {
@@ -986,7 +1066,7 @@ export default function App({
                       customImageWidth: optimized.width,
                       customImageHeight: optimized.height,
                       needsCustomPng: true,
-                      recommendedMediaSize: item.isLarge ? ('large' as const) : ('icon' as const),
+                      recommendedMediaSize: 'large' as const,
                     }
               );
               let nextTemplate = sc.template;
@@ -1206,8 +1286,10 @@ export default function App({
         if (res.ok) {
           const blob = await res.blob();
           if (blob && blob.size > 0) {
-            return new File([blob], 'video.mp4', {
-              type: blob.type || 'video/mp4',
+            const isAud = blob.type.toLowerCase().startsWith('audio/') || Boolean(style.isAudioSource);
+            const fallbackName = videoFile?.name || (isAud ? (blob.type.includes('wav') ? 'voice.wav' : 'voice.mp3') : 'video.mp4');
+            return new File([blob], fallbackName, {
+              type: blob.type || (isAud ? 'audio/mpeg' : 'video/mp4'),
               lastModified: Date.now(),
             });
           }
@@ -1215,7 +1297,7 @@ export default function App({
       } catch {}
     }
     return null;
-  }, [videoFile, videoUrl, detachFileIntoMemory]);
+  }, [videoFile, videoUrl, style.isAudioSource, detachFileIntoMemory]);
 
   // Keep Free Tier locked to 720p HD export resolution by default
   useEffect(() => {
@@ -1477,13 +1559,171 @@ export default function App({
     });
   };
 
+  const measureLocalMediaDuration = async (file: File, isAudio: boolean): Promise<number> => {
+    try {
+      const objUrl = URL.createObjectURL(file);
+      const probed = await new Promise<number>((resolve) => {
+        const mediaEl = document.createElement(isAudio ? 'audio' : 'video');
+        let settled = false;
+        const finish = (val: number) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          URL.revokeObjectURL(objUrl);
+          resolve(Number.isFinite(val) && val > 0 ? val : 0);
+        };
+        const timer = setTimeout(() => finish(0), 2800);
+        mediaEl.preload = 'metadata';
+        mediaEl.onloadedmetadata = () => finish(mediaEl.duration);
+        mediaEl.onerror = () => finish(0);
+        mediaEl.src = objUrl;
+      });
+      if (probed > 0) return probed;
+    } catch {}
+    if (isAudio) {
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const ab = await file.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(ab.slice(0));
+          const dur = decoded?.duration || 0;
+          ctx.close().catch(() => {});
+          if (dur > 0) return dur;
+        }
+      } catch {}
+    }
+    return 0;
+  };
+
+  const handleUploadStepFileChosen = async (file: File) => {
+    setErrorMessage(null);
+
+    if (!userId) {
+      setErrorMessage('Please sign in with Google to use Auto Caption.');
+      onOpenAuthModal?.();
+      return;
+    }
+
+    if (hasActiveAccessPass === false && freeRemaining === 0) {
+      setErrorMessage('Free Tier quota (2 starter captions) used. Activate an Access Pass to continue.');
+      onOpenAccessPass?.();
+      return;
+    }
+
+    if (freeRemaining === 0 && ratePerSec > 0) {
+      const liveRes = await getLiveUserCreditsFromServer(userId);
+      if (!liveRes.ok) {
+        setErrorMessage(GENERIC_USER_ERROR);
+        return;
+      }
+      if (liveRes.credits < ratePerSec) {
+        setErrorMessage(
+          `Insufficient credits. Caption rendering requires ${ratePerSec.toFixed(2)} Credits/sec. Current balance: ${liveRes.credits.toFixed(2)} Credits.`
+        );
+        onOpenAddCredits?.();
+        return;
+      }
+    }
+
+    const MAX_FILE_SIZE_BYTES = Math.round(160.5 * 1024 * 1024);
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+      setErrorMessage(
+        `Size limit exceeded: Media file is more than 160 MB (${sizeMB} MB). Please select a file under 160 MB.`
+      );
+      return;
+    }
+
+    const isAudioInput =
+      /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file.name || '') ||
+      (file.type || '').toLowerCase().startsWith('audio/');
+
+    const [voices, detectedDuration] = await Promise.all([
+      getAllVoicesFromDevice().catch(() => [] as HistoryVoiceItem[]),
+      measureLocalMediaDuration(file, isAudioInput),
+    ]);
+
+    const usableVoices = (voices || []).filter(
+      (v) =>
+        (v.script && v.script.trim().length > 0) ||
+        (Array.isArray(v.wordTimestamps) && v.wordTimestamps.length > 0) ||
+        Boolean(v.srtContent && v.srtContent.trim().length > 0)
+    );
+
+    if (usableVoices.length === 0) {
+      await handleFileSelected(file, {
+        duration: detectedDuration > 0 ? detectedDuration : undefined,
+      });
+      return;
+    }
+
+    setPendingUploadPicker({
+      file,
+      isAudioFile: isAudioInput,
+      detectedDuration,
+      voices: usableVoices,
+    });
+  };
+
+  const handleConfirmHistoryPicker = (voice: HistoryVoiceItem, mode: HistoryVoicePickMode) => {
+    if (!pendingUploadPicker) return;
+    const { file, detectedDuration } = pendingUploadPicker;
+    setPendingUploadPicker(null);
+
+    const trimmedScript = (voice.script || '').trim();
+    const estDuration =
+      voice.duration && voice.duration > 0
+        ? voice.duration
+        : Math.max(2, Math.round(trimmedScript.length / 13));
+
+    if (mode === 'sync_via_whisper') {
+      void handleFileSelected(file, {
+        scriptText: trimmedScript || undefined,
+        duration: detectedDuration > 0 ? detectedDuration : undefined,
+        dropUnmatchedRefWords: true,
+      });
+      return;
+    }
+
+    let resolvedTimestamps =
+      Array.isArray(voice.wordTimestamps) && voice.wordTimestamps.length > 0
+        ? voice.wordTimestamps
+        : voice.srtContent
+        ? parseSrtToWordTimestamps(voice.srtContent)
+        : [];
+
+    if (resolvedTimestamps.length === 0 && trimmedScript) {
+      resolvedTimestamps = parseSrtToWordTimestamps(
+        generateSrtContent(trimmedScript, estDuration)
+      );
+    }
+
+    void handleFileSelected(file, {
+      scriptText: trimmedScript || undefined,
+      duration: detectedDuration > 0 ? detectedDuration : estDuration,
+      wordTimestamps: resolvedTimestamps.length > 0 ? resolvedTimestamps : undefined,
+    });
+  };
+
+  const handleSkipHistoryPicker = () => {
+    if (!pendingUploadPicker) return;
+    const { file, detectedDuration } = pendingUploadPicker;
+    setPendingUploadPicker(null);
+    void handleFileSelected(file, {
+      duration: detectedDuration > 0 ? detectedDuration : undefined,
+    });
+  };
+
   // Handle direct single-file upload (video or audio, max 160 MB / 1 min)
   const handleFileSelected = async (
     file: File,
     options?: {
       preferMotionExplainer?: boolean;
       scriptText?: string;
+      duration?: number;
       wordTimestamps?: Array<{ id?: string; word: string; start: number; end: number }>;
+      dropUnmatchedRefWords?: boolean;
     }
   ) => {
     setErrorMessage(null);
@@ -1500,13 +1740,20 @@ export default function App({
       return;
     }
 
-    // Check upfront if free tier is exhausted and user has less than 1 second worth of credits
-    if (freeRemaining === 0 && ratePerSec > 0 && userCredits < ratePerSec) {
-      setErrorMessage(
-        `Insufficient credits. Caption rendering requires ${ratePerSec.toFixed(2)} Credits/sec. Current balance: ${userCredits.toFixed(2)} Credits.`
-      );
-      onOpenAddCredits?.();
-      return;
+    // Check upfront against live Firestore DB if free tier is exhausted and user has less than 1 second worth of credits
+    if (freeRemaining === 0 && ratePerSec > 0) {
+      const liveRes = await getLiveUserCreditsFromServer(userId);
+      if (!liveRes.ok) {
+        setErrorMessage(GENERIC_USER_ERROR);
+        return;
+      }
+      if (liveRes.credits < ratePerSec) {
+        setErrorMessage(
+          `Insufficient credits. Caption rendering requires ${ratePerSec.toFixed(2)} Credits/sec. Current balance: ${liveRes.credits.toFixed(2)} Credits.`
+        );
+        onOpenAddCredits?.();
+        return;
+      }
     }
 
     // 1. Internal 160.5 MB threshold (displays 160 MB to user so 160.0x MB files don't fail unexpectedly)
@@ -1516,6 +1763,153 @@ export default function App({
       setErrorMessage(
         `Size limit exceeded: Media file is more than 160 MB (${sizeMB} MB). Please select a file under 160 MB.`
       );
+      return;
+    }
+
+    const directTimestamps = Array.isArray(options?.wordTimestamps)
+      ? options.wordTimestamps
+          .map((w, idx) => ({
+            id: w.id || `w_${idx}`,
+            word: String(w.word || '').trim(),
+            start: Math.max(0, Number(w.start) || 0),
+            end: Math.max(0.06, Number(w.end) || 0.2),
+          }))
+          .filter((w) => w.word.length > 0)
+      : [];
+    const referenceScript = typeof options?.scriptText === 'string' ? options.scriptText.trim() : '';
+    const isAudioInput =
+      /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file.name || '') ||
+      (file.type || '').toLowerCase().startsWith('audio/');
+
+    // Fast 0-upload path: When we already have an audio file + timestamped SRT/wordTimestamps,
+    // enter Edit Words & Live Preview immediately in browser and defer server upload until Render!
+    if (directTimestamps.length > 0 && isAudioInput) {
+      const bufferedFile = await detachFileIntoMemory(file);
+      const probedDuration =
+        typeof options?.duration === 'number' && options.duration > 0
+          ? options.duration
+          : await measureLocalMediaDuration(bufferedFile, true);
+      const maxTsEnd = Math.max(...directTimestamps.map((w) => Number(w.end) || 0));
+      const detectedDuration = Math.max(
+        1,
+        probedDuration > 0 ? probedDuration : maxTsEnd > 0 ? maxTsEnd : 15
+      );
+
+      if (detectedDuration > 61) {
+        const mins = Math.floor(detectedDuration / 60);
+        const secs = Math.round(detectedDuration % 60);
+        setErrorMessage(
+          `Maximum duration is 1 minute (60 seconds). Your file is ${mins}m ${secs}s long. Please upload a file under 1 minute.`
+        );
+        return;
+      }
+
+      const isFreeEligible = freeRemaining > 0 && detectedDuration <= FREE_MAX_DURATION_SEC;
+      if (hasActiveAccessPass === false && !isFreeEligible) {
+        setErrorMessage(
+          freeRemaining > 0 && detectedDuration > FREE_MAX_DURATION_SEC
+            ? `Free Tier covers 2 starter videos up to 30 seconds each (detected: ${Math.round(detectedDuration)}s). Activate an Access Pass for longer videos.`
+            : 'Free Tier quota (2 starter captions) used. Activate an Access Pass to continue.'
+        );
+        onOpenAccessPass?.();
+        return;
+      }
+      if (!isFreeEligible && ratePerSec > 0) {
+        const requiredCredits = Math.round(detectedDuration * ratePerSec * 100) / 100;
+        const liveRes = await getLiveUserCreditsFromServer(userId);
+        if (!liveRes.ok) {
+          setErrorMessage(GENERIC_USER_ERROR);
+          return;
+        }
+        if (liveRes.credits < requiredCredits) {
+          setErrorMessage(
+            freeRemaining > 0 && detectedDuration > FREE_MAX_DURATION_SEC
+              ? `Free Auto Caption covers videos up to 30 seconds (detected: ${Math.round(detectedDuration)}s). Generating captions for this video costs ${requiredCredits.toFixed(2)} Credits (${ratePerSec.toFixed(2)} Credits/sec). Current balance: ${liveRes.credits.toFixed(2)} Credits.`
+              : `Insufficient credits. Generating captions for this ${Math.round(detectedDuration)}s video costs ${requiredCredits.toFixed(2)} Credits (${ratePerSec.toFixed(2)} Credits/sec). Current balance: ${liveRes.credits.toFixed(2)} Credits.`
+          );
+          onOpenAddCredits?.();
+          return;
+        }
+      }
+
+      activeProjectIdRef.current = null;
+      setOverlays([]);
+      setGreenScreenBgClips([]);
+      aiPlanCacheRef.current = {};
+      explainerPlanCacheRef.current = {};
+      setAiCacheVersion((v) => v + 1);
+      setAiAnalyzeError(null);
+      setExplainerAnalyzeError(null);
+
+      if (videoUrl && videoUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(videoUrl);
+      }
+      const localAudioBlobUrl = URL.createObjectURL(bufferedFile);
+      setNeedsVideoReattach(false);
+      setVideoFile(bufferedFile);
+      setVideoFileSizeBytes(bufferedFile.size || 0);
+      setVideoId(null); // Deferred: audio is uploaded directly to VPS only when clicking Render
+      setVideoUrl(localAudioBlobUrl);
+
+      const meta = buildVideoMetadata(1080, 1920, detectedDuration);
+      setVideoMetadata(meta);
+
+      const rec = getRecommendedStyleForAspectRatio(meta);
+      const preferMotionExplainer = Boolean(options?.preferMotionExplainer);
+      const alignedDirect = referenceScript
+        ? alignTimedWordsToScript(directTimestamps, referenceScript, detectedDuration)
+        : directTimestamps;
+      const cleanedDirectWords = referenceScript
+        ? flattenToSingleWords(alignedDirect)
+        : correctBengaliWordsLocally(flattenToSingleWords(alignedDirect));
+
+      pureWordsRef.current = cleanedDirectWords;
+      mixedWordsCacheRef.current = null;
+      emojiCacheRef.current = null;
+      offerCacheRef.current = null;
+      podcastCacheRef.current = null;
+
+      setStyle((prev) => {
+        const sourceAspect = prev.motionExplainerPlan?.aspectRatio || '9:16';
+        const nextAnimationMode = preferMotionExplainer
+          ? effectiveTierRank >= 3
+            ? 'motion_explainer'
+            : 'green_screen'
+          : prev.animationMode === 'motion_explainer'
+          ? 'motion_explainer'
+          : 'green_screen';
+        return {
+          ...prev,
+          isAudioSource: true,
+          useGreenScreen: true,
+          fontSize: Math.max(80, prev.fontSize >= 80 ? prev.fontSize : 88),
+          wordsPerScreen: 3,
+          position: prev.position || rec.position,
+          animationMode: nextAnimationMode,
+          autoMixEnglish: false,
+          emojiCues: null,
+          offerCues: null,
+          podcastTurns: null,
+          aiCaptionPlan: null,
+          motionExplainerDirector: {
+            ...(prev.motionExplainerDirector || DEFAULT_MOTION_EXPLAINER_DIRECTOR),
+            audioOnly: true,
+            videoPipeline: 'green_screen',
+          },
+          motionExplainerBox: adaptExplainerBoxToAspectRatio(
+            prev.motionExplainerBox,
+            sourceAspect,
+            '9:16'
+          ),
+          motionExplainerPlan: null,
+          explainerSavedAssets: undefined,
+        };
+      });
+
+      setWords(cleanedDirectWords);
+      setProcessingProgress(100);
+      activeProjectIdRef.current = `proj_local_${Date.now()}`;
+      setStep('review_text');
       return;
     }
 
@@ -1616,7 +2010,17 @@ export default function App({
       }
       if (!isFreeEligible && ratePerSec > 0) {
         const requiredCredits = Math.round(detectedDuration * ratePerSec * 100) / 100;
-        if (userCredits < requiredCredits) {
+        const liveRes = await getLiveUserCreditsFromServer(userId);
+        if (!liveRes.ok) {
+          setVideoFile(null);
+          setVideoFileSizeBytes(0);
+          setVideoId(null);
+          setVideoUrl(null);
+          setStep('upload');
+          setErrorMessage(GENERIC_USER_ERROR);
+          return;
+        }
+        if (liveRes.credits < requiredCredits) {
           setVideoFile(null);
           setVideoFileSizeBytes(0);
           setVideoId(null);
@@ -1624,8 +2028,8 @@ export default function App({
           setStep('upload');
           setErrorMessage(
             freeRemaining > 0 && detectedDuration > FREE_MAX_DURATION_SEC
-              ? `Free Auto Caption covers videos up to 30 seconds (detected: ${Math.round(detectedDuration)}s). Generating captions for this video costs ${requiredCredits.toFixed(2)} Credits (${ratePerSec.toFixed(2)} Credits/sec). Current balance: ${userCredits.toFixed(2)} Credits.`
-              : `Insufficient credits. Generating captions for this ${Math.round(detectedDuration)}s video costs ${requiredCredits.toFixed(2)} Credits (${ratePerSec.toFixed(2)} Credits/sec). Current balance: ${userCredits.toFixed(2)} Credits.`
+              ? `Free Auto Caption covers videos up to 30 seconds (detected: ${Math.round(detectedDuration)}s). Generating captions for this video costs ${requiredCredits.toFixed(2)} Credits (${ratePerSec.toFixed(2)} Credits/sec). Current balance: ${liveRes.credits.toFixed(2)} Credits.`
+              : `Insufficient credits. Generating captions for this ${Math.round(detectedDuration)}s video costs ${requiredCredits.toFixed(2)} Credits (${ratePerSec.toFixed(2)} Credits/sec). Current balance: ${liveRes.credits.toFixed(2)} Credits.`
           );
           onOpenAddCredits?.();
           return;
@@ -1814,7 +2218,12 @@ export default function App({
         setErrorMessage(null);
         const cleanedPureWords = referenceScript
           ? flattenToSingleWords(
-              alignTimedWordsToScript(result.words, referenceScript, result.duration || prepData.duration)
+              alignTimedWordsToScript(
+                result.words,
+                referenceScript,
+                result.duration || prepData.duration,
+                { dropUnmatchedRefWords: Boolean(options?.dropUnmatchedRefWords) }
+              )
             )
           : correctBengaliWordsLocally(flattenToSingleWords(result.words));
         pureWordsRef.current = cleanedPureWords;
@@ -1931,6 +2340,7 @@ export default function App({
         await handleFileSelected(audioFile, {
           preferMotionExplainer: Boolean(payload.autoMotionExplainer),
           scriptText: payload.scriptText,
+          duration: payload.duration,
           wordTimestamps: payload.wordTimestamps,
         });
       } catch (err) {
@@ -2150,19 +2560,25 @@ export default function App({
       let activeVideoId = videoId;
       if (!activeVideoId) {
         const localRecovery = await resolveRecoverableVideoFile();
-        if (localRecovery) {
-          const prepData = await uploadVideoDirect(localRecovery, (pct) => {
-            setRenderProgress((prev) => Math.max(prev, Math.min(28, Math.round(10 + pct * 0.18))));
-          });
-          if (prepData.success && prepData.videoId) {
-            activeVideoId = prepData.videoId;
-            setVideoId(prepData.videoId);
-            setVideoFile(localRecovery);
-            setNeedsVideoReattach(false);
-            if (!videoUrl || !videoUrl.startsWith('blob:')) {
-              setVideoUrl(getApiUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`));
-            }
-          }
+        if (!localRecovery) {
+          const err = new Error('Audio or video source is missing. Please re-attach the file to render.') as Error & { errorCode?: string };
+          err.errorCode = 'AC_RENDER_SOURCE_MISSING';
+          throw err;
+        }
+        const prepData = await uploadVideoDirect(localRecovery, (pct) => {
+          setRenderProgress((prev) => Math.max(prev, Math.min(28, Math.round(10 + pct * 0.18))));
+        });
+        if (!prepData.success || !prepData.videoId) {
+          const err = new Error(prepData.error || 'Could not upload audio for rendering.') as Error & { errorCode?: string };
+          err.errorCode = prepData.errorCode || 'AC_UPLOAD_FAILED';
+          throw err;
+        }
+        activeVideoId = prepData.videoId;
+        setVideoId(prepData.videoId);
+        setVideoFile(localRecovery);
+        setNeedsVideoReattach(false);
+        if (!videoUrl || !videoUrl.startsWith('blob:')) {
+          setVideoUrl(getApiUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`));
         }
       }
 
@@ -2743,13 +3159,24 @@ export default function App({
         {/* Step 1: Upload */}
         {step === 'upload' && (
           <UploadStep
-            onFileSelected={handleFileSelected}
+            onFileSelected={handleUploadStepFileChosen}
             freeRemaining={freeRemaining}
             ratePerSec={ratePerSec}
             userCredits={userCredits}
             onOpenAddCredits={onOpenAddCredits}
           />
         )}
+
+        <HistoryVoicePickerModal
+          isOpen={Boolean(pendingUploadPicker)}
+          file={pendingUploadPicker?.file || null}
+          isAudioFile={Boolean(pendingUploadPicker?.isAudioFile)}
+          detectedDuration={pendingUploadPicker?.detectedDuration || 0}
+          voices={pendingUploadPicker?.voices || []}
+          onSelectVoice={handleConfirmHistoryPicker}
+          onSkipToWhisper={handleSkipHistoryPicker}
+          onCancel={() => setPendingUploadPicker(null)}
+        />
 
         {/* Step 2: Transcribing */}
         {step === 'transcribing' && (

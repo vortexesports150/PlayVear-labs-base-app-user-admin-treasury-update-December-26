@@ -58,11 +58,51 @@ export function generateSrtContent(scriptText: string = '', totalDuration: numbe
   return srtOutput;
 }
 
+export interface TimedWordInput {
+  id?: string;
+  word: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Generates an exact SRT subtitle string directly from spoken word-level timestamps (e.g. Cartesia V4).
+ */
+export function generateSrtFromWordTimestamps(wordTimestamps: TimedWordInput[] = []): string {
+  const validWords = (wordTimestamps || [])
+    .map((w) => ({
+      word: String(w.word || '').trim(),
+      start: Math.max(0, Number(w.start) || 0),
+      end: Math.max(0, Number(w.end) || 0),
+    }))
+    .filter((w) => w.word.length > 0);
+
+  if (validWords.length === 0) {
+    return '1\n00:00:00,000 --> 00:00:05,000\n[Bangla Audio]\n';
+  }
+
+  let srtOutput = '';
+  let prevEnd = 0;
+
+  validWords.forEach((item, index) => {
+    const startTime = Math.max(prevEnd, item.start);
+    const endTime = Math.max(startTime + 0.08, item.end);
+    prevEnd = endTime;
+
+    srtOutput += `${index + 1}\n`;
+    srtOutput += `${formatSrtTimestamp(startTime)} --> ${formatSrtTimestamp(endTime)}\n`;
+    srtOutput += `${item.word}\n\n`;
+  });
+
+  return srtOutput;
+}
+
 function formatSrtTimestamp(seconds: number): string {
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  const secs = Math.floor(seconds % 60);
-  const millis = Math.min(999, Math.floor((seconds % 1) * 1000));
+  const safe = Math.max(0, Number(seconds) || 0);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const millis = Math.min(999, Math.round((safe % 1) * 1000));
 
   const pad = (num: number, size: number = 2) => String(num).padStart(size, '0');
   return `${pad(hrs)}:${pad(mins)}:${pad(secs)},${pad(millis, 3)}`;
@@ -71,9 +111,13 @@ function formatSrtTimestamp(seconds: number): string {
 export function downloadSrtFile(
   scriptText?: string,
   duration?: number,
-  filename: string = 'subtitle.srt'
+  filename: string = 'subtitle.srt',
+  rawSrtContent?: string
 ): void {
-  const content = generateSrtContent(scriptText, duration);
+  const content =
+    rawSrtContent && rawSrtContent.trim()
+      ? rawSrtContent
+      : generateSrtContent(scriptText, duration);
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -158,3 +202,50 @@ function parseSrtTimestampToSeconds(timestamp: string): number {
   }
   return parseFloat(clean) || 0;
 }
+
+/**
+ * Converts a stored SRT string back into word-level timestamps so History items can bypass Whisper transcription.
+ */
+export function parseSrtToWordTimestamps(srtText: string): TimedWordInput[] {
+  const segments = parseSrtContent(srtText);
+  if (segments.length === 0) return [];
+
+  const result: TimedWordInput[] = [];
+  for (const seg of segments) {
+    const words = seg.text.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+
+    if (words.length === 1) {
+      result.push({
+        id: `srt_${result.length}`,
+        word: words[0],
+        start: seg.startTime,
+        end: Math.max(seg.startTime + 0.08, seg.endTime),
+      });
+      continue;
+    }
+
+    const totalDur = Math.max(0.15, seg.endTime - seg.startTime);
+    const weights = words.map((w) => Math.max(1, w.length));
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+    let cursor = seg.startTime;
+
+    words.forEach((word, idx) => {
+      const dur = idx === words.length - 1
+        ? Math.max(0.06, seg.endTime - cursor)
+        : (weights[idx] / totalWeight) * totalDur;
+      const start = cursor;
+      const end = idx === words.length - 1 ? Math.max(start + 0.06, seg.endTime) : start + dur;
+      result.push({
+        id: `srt_${result.length}`,
+        word,
+        start,
+        end,
+      });
+      cursor = end;
+    });
+  }
+
+  return result;
+}
+

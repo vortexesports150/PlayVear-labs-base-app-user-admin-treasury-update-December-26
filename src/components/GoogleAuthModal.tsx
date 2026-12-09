@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, CheckCircle2, User, LogOut, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
-import { auth, signInWithGoogleFirebase, signInWithGoogleCredential, signOutFirebase } from '../lib/firebase';
+import { auth, signInWithGoogleFirebase, signOutFirebase } from '../lib/firebase';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 
 export interface GoogleUser {
   name: string;
@@ -30,7 +29,6 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 }) => {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
   // Keep ref to latest onLoginSuccess to avoid subscription re-trigger loops
   const onLoginSuccessRef = useRef(onLoginSuccess);
@@ -63,63 +61,6 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 
     return () => unsubscribe();
   }, []);
-
-  // Google Identity Services (GIS) / One-Tap initialization for mobile bottom-sheet account selection
-  useEffect(() => {
-    if (!isOpen || currentUser) return;
-    const clientId = (firebaseConfig as any)?.oAuthClientId;
-    if (!clientId) return;
-
-    const setupGis = () => {
-      // In iframes without 'identity-credentials-get' permission policy, FedCM is disallowed by browser
-      if (isInIframe) return;
-
-      const google = (window as any).google;
-      if (!google?.accounts?.id) return;
-
-      try {
-        google.accounts.id.initialize({
-          client_id: clientId,
-          use_fedcm_for_prompt: false,
-          callback: async (response: any) => {
-            if (response.credential) {
-              setIsSigningIn(true);
-              setAuthError(null);
-              try {
-                await signInWithGoogleCredential(response.credential);
-              } catch (err: any) {
-                setAuthError(err?.message || 'Failed to authenticate with Google credentials.');
-              } finally {
-                setIsSigningIn(false);
-              }
-            }
-          },
-          auto_select: false,
-          cancel_on_tap_outside: true,
-        });
-
-        google.accounts.id.prompt((notification: any) => {
-          if (notification.isNotDisplayed()) {
-            console.info('GIS One Tap not displayed:', notification.getNotDisplayedReason());
-          }
-        });
-      } catch (err) {
-        console.info('GIS setup exception:', err);
-      }
-    };
-
-    if ((window as any).google?.accounts?.id) {
-      setupGis();
-    } else {
-      const interval = setInterval(() => {
-        if ((window as any).google?.accounts?.id) {
-          clearInterval(interval);
-          setupGis();
-        }
-      }, 500);
-      return () => clearInterval(interval);
-    }
-  }, [isOpen, currentUser]);
 
   if (!isOpen) return null;
 

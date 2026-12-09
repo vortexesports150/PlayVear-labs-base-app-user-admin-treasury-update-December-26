@@ -719,6 +719,50 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     });
   };
 
+  const isClaudeMotionEngine = explainerDirector.claudeCodedMotion !== false;
+  const explainerBtnCreditText = isClaudeMotionEngine
+    ? `~${(explainerRegenRate || 3).toFixed(2)} Credits`
+    : `${(explainerRegenRate || 3).toFixed(2)} Credits`;
+  const renderEngineCheckboxes = (compact = false) => (
+    <div
+      className={`inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/90 px-1.5 ${
+        compact ? 'py-0.5' : 'py-1'
+      }`}
+      title="Explainer = Gemini Flash (3.00 Credits) · Motion Graphics = Claude Sonnet (API Cost + 30% Margin)"
+    >
+      <label
+        className={`inline-flex items-center gap-1 cursor-pointer select-none px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors ${
+          !isClaudeMotionEngine
+            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/45'
+            : 'text-slate-400 hover:text-slate-200'
+        }`}
+      >
+        <input
+          type="checkbox"
+          checked={!isClaudeMotionEngine}
+          onChange={() => updateExplainerDirector({ claudeCodedMotion: false })}
+          className="w-3 h-3 rounded accent-emerald-400 cursor-pointer shrink-0"
+        />
+        <span>Explainer</span>
+      </label>
+      <label
+        className={`inline-flex items-center gap-1 cursor-pointer select-none px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors ${
+          isClaudeMotionEngine
+            ? 'bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/45'
+            : 'text-slate-400 hover:text-slate-200'
+        }`}
+      >
+        <input
+          type="checkbox"
+          checked={isClaudeMotionEngine}
+          onChange={() => updateExplainerDirector({ claudeCodedMotion: true })}
+          className="w-3 h-3 rounded accent-fuchsia-400 cursor-pointer shrink-0"
+        />
+        <span>Motion Graphics</span>
+      </label>
+    </div>
+  );
+
   const updateExplainerScene = (sceneIdx: number, patch: Partial<MotionExplainerScene>) => {
     const plan = currentStyle.motionExplainerPlan;
     if (!plan) return;
@@ -942,10 +986,10 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             sceneIdx: sIdx,
             slotIdx: slIdx,
             prompt: aiPromptText,
-            isLarge: isLargeShowcase,
+            isLarge: true,
             widthPx: slotSpec.widthPx,
             heightPx: slotSpec.heightPx,
-            aspectRatio: aspectType,
+            aspectRatio: slotSpec.aspectRatio || aspectType,
             label: slot.label || `Scene ${sIdx + 1} Slot ${slIdx + 1}`,
           },
         });
@@ -1008,7 +1052,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     }
     const result = await onGenerateExplainerAssets(selectedAutoGenRequests);
     if (result.succeededKeys.length > 0) {
-      const succeededSet = new Set(result.succeededKeys);
+      const succeededSet = new Set<string>(result.succeededKeys);
       setSelectedAutoGenKeys((prev) => {
         const next = { ...prev };
         for (const k of result.succeededKeys) {
@@ -1070,7 +1114,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   // Extract single ~6-7 KB static main video thumbnail once per videoUrl (no <video> playback!)
   useEffect(() => {
     let cancelled = false;
-    if (!videoUrl) {
+    if (!videoUrl || currentStyle.isAudioSource) {
       setMainVideoThumbUrl(null);
       return;
     }
@@ -1082,7 +1126,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [videoUrl]);
+  }, [videoUrl, currentStyle.isAudioSource]);
 
   // Ensure every active overlay has a ~3-4 KB static thumbnail cached for Live Preview
   useEffect(() => {
@@ -2835,21 +2879,24 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               })}
             </div>
 
-            <button
-              type="button"
-              disabled={explainerAnalyzing}
-              onClick={() => onRequestExplainerPlan?.(true)}
-              className="shrink-0 py-1.5 px-3 rounded-lg bg-[#00f5d4] hover:brightness-110 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
-            >
-              <RotateCw className={`w-3 h-3 ${explainerAnalyzing ? 'animate-spin' : ''}`} />
-              <span>
-                {explainerAnalyzing
-                  ? 'Building Scenes...'
-                  : currentStyle.motionExplainerPlan?.scenes?.length
-                  ? `Regenerate (${(explainerRegenRate || 3).toFixed(2)} Credits)`
-                  : `Generate AI Motion Graphics (${(explainerRegenRate || 3).toFixed(2)} Credits)`}
-              </span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {renderEngineCheckboxes(true)}
+              <button
+                type="button"
+                disabled={explainerAnalyzing}
+                onClick={() => onRequestExplainerPlan?.(true)}
+                className="shrink-0 py-1.5 px-3 rounded-lg bg-[#00f5d4] hover:brightness-110 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+              >
+                <RotateCw className={`w-3 h-3 ${explainerAnalyzing ? 'animate-spin' : ''}`} />
+                <span>
+                  {explainerAnalyzing
+                    ? 'Building Scenes...'
+                    : currentStyle.motionExplainerPlan?.scenes?.length
+                    ? `Regenerate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'} (${explainerBtnCreditText})`
+                    : `Generate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'} (${explainerBtnCreditText})`}
+                </span>
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -2974,17 +3021,17 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onRetryAnalyze={() => onRequestExplainerPlan?.(true)}
                 onGeneratePlan={() => onRequestExplainerPlan?.(true)}
                 explainerRate={explainerRegenRate || 3}
+                isClaudeMode={isClaudeMotionEngine}
+                onToggleClaudeMode={(enabled) => updateExplainerDirector({ claudeCodedMotion: enabled })}
                 onUploadSlotImage={async (scIdx, slIdx, file) => {
                   try {
-                    const scene = currentStyle.motionExplainerPlan?.scenes[scIdx];
-                    const slot = scene?.slots[slIdx];
-                    const isLarge = slot?.recommendedMediaSize === 'large' || scene?.template === 'image_showcase';
-                    const compressed = await compressCustomSlotPng(file, isLarge ? 1280 : 800);
+                    const compressed = await compressCustomSlotPng(file, 1280);
                     updateExplainerSlot(scIdx, slIdx, {
                       customImageDataUrl: compressed.dataUrl,
                       customImageWidth: compressed.width,
                       customImageHeight: compressed.height,
                       needsCustomPng: true,
+                      recommendedMediaSize: 'large',
                     });
                   } catch (err: any) {
                     console.error('Preview direct slot upload failed:', err);
@@ -3665,31 +3712,34 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         <span>AI Motion Graphics Explainer</span>
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-mono font-bold text-emerald-300">
-                        6M VIP · {(explainerRegenRate || 3).toFixed(2)} Credits / Generate
+                        6M VIP · {explainerBtnCreditText} / Generate
                       </span>
                     </div>
                     {!currentStyle.motionExplainerPlan?.scenes?.length && !explainerAnalyzing && (
                       <p className="text-[11px] text-slate-400 leading-snug">
-                        First choose your settings below (3D, Smart Mix / Kinetic Text, Green Screen, etc.), then click Generate AI Motion Graphics.
+                        Choose Explainer (Gemini Flash) or Motion Graphics (Claude Sonnet) beside Generate, then click Generate.
                       </p>
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={explainerAnalyzing}
-                    onClick={() => onRequestExplainerPlan?.(true)}
-                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00f5d4] hover:brightness-110 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all cursor-pointer"
-                  >
-                    <RotateCw className={`w-3.5 h-3.5 ${explainerAnalyzing ? 'animate-spin' : ''}`} />
-                    <span>
-                      {explainerAnalyzing
-                        ? 'Building...'
-                        : currentStyle.motionExplainerPlan?.scenes?.length
-                        ? `Regenerate (${(explainerRegenRate || 3).toFixed(2)} Credits)`
-                        : `Generate AI Motion Graphics (${(explainerRegenRate || 3).toFixed(2)} Credits)`}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {renderEngineCheckboxes()}
+                    <button
+                      type="button"
+                      disabled={explainerAnalyzing}
+                      onClick={() => onRequestExplainerPlan?.(true)}
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00f5d4] hover:brightness-110 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all cursor-pointer"
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${explainerAnalyzing ? 'animate-spin' : ''}`} />
+                      <span>
+                        {explainerAnalyzing
+                          ? 'Building...'
+                          : currentStyle.motionExplainerPlan?.scenes?.length
+                          ? `Regenerate (${explainerBtnCreditText})`
+                          : `Generate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'} (${explainerBtnCreditText})`}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {currentStyle.motionExplainerPlan?.summary && !explainerAnalyzing && (
@@ -3947,6 +3997,48 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                     </div>
                     <span className="text-[10px] text-slate-400 block mt-0.5 leading-snug">
                       Keeps the presenter completely still at your exact size &amp; position — LLM stops directing presenter zoom-in/out, slide/pop motion, PiP moves, or hiding.
+                    </span>
+                  </div>
+                </label>
+
+                {/* Dedicated Checkmark Option: Claude Sonnet Coded Motion (Rich HTML/CSS/SVG Engine) */}
+                <label
+                  className={`mt-2.5 p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition-all ${
+                    explainerDirector.claudeCodedMotion !== false
+                      ? 'border-fuchsia-400/70 bg-fuchsia-500/12 text-white ring-1 ring-fuchsia-400/35'
+                      : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={explainerDirector.claudeCodedMotion !== false}
+                    onChange={(e) =>
+                      updateExplainerDirector({ claudeCodedMotion: e.target.checked })
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 text-fuchsia-400 focus:ring-fuchsia-400 accent-fuchsia-400 shrink-0 cursor-pointer"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-fuchsia-300 shrink-0" />
+                        <span>
+                          Claude Sonnet Coded Motion · Rich HTML/CSS/SVG Engine
+                        </span>
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                          explainerDirector.claudeCodedMotion !== false
+                            ? 'bg-fuchsia-400/20 text-fuchsia-200 border border-fuchsia-400/40'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                        }`}
+                      >
+                        {explainerDirector.claudeCodedMotion !== false
+                          ? 'CLAUDE SONNET (+30% MARGIN)'
+                          : 'GEMINI FLASH (3.00 CREDITS)'}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-400 block mt-0.5 leading-snug">
+                      Checked = Motion Graphics with Claude Sonnet (API cost + 30% profit margin, HTML/CSS/SVG). Unchecked = Explainer with Gemini Flash (3.00 Credits).
                     </span>
                   </div>
                 </label>
@@ -4871,21 +4963,24 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 currentStyle.motionExplainerPlan.scenes.length === 0 ? (
                   <div className="p-4 rounded-lg bg-slate-950/70 border border-slate-800 text-center space-y-2.5">
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      Configure your desired options above (<strong>Use 3D</strong>, <strong>Smart Mix / Kinetic Captions</strong>, <strong>Green Screen</strong>, etc.), then click <strong>Generate AI Motion Graphics ({(explainerRegenRate || 3).toFixed(2)} Credits)</strong> to build your scenes &amp; icon slots.
+                      Configure your desired options above, pick <strong>Explainer</strong> (Gemini · 3.00 Credits) or <strong>Motion Graphics</strong> (Claude · Cost + 30%), then click Generate.
                     </p>
-                    <button
-                      type="button"
-                      disabled={explainerAnalyzing}
-                      onClick={() => onRequestExplainerPlan?.(true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00f5d4] hover:brightness-110 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all cursor-pointer"
-                    >
-                      <RotateCw className={`w-3.5 h-3.5 ${explainerAnalyzing ? 'animate-spin' : ''}`} />
-                      <span>
-                        {explainerAnalyzing
-                          ? 'Building...'
-                          : `Generate AI Motion Graphics (${(explainerRegenRate || 3).toFixed(2)} Credits)`}
-                      </span>
-                    </button>
+                    <div className="inline-flex items-center justify-center gap-2 flex-wrap">
+                      {renderEngineCheckboxes()}
+                      <button
+                        type="button"
+                        disabled={explainerAnalyzing}
+                        onClick={() => onRequestExplainerPlan?.(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00f5d4] hover:brightness-110 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all cursor-pointer"
+                      >
+                        <RotateCw className={`w-3.5 h-3.5 ${explainerAnalyzing ? 'animate-spin' : ''}`} />
+                        <span>
+                          {explainerAnalyzing
+                            ? 'Building...'
+                            : `Generate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'} (${explainerBtnCreditText})`}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -5481,18 +5576,16 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                                           const file = e.target.files?.[0];
                                           if (!file) return;
                                           try {
-                                            const uploadAsLarge =
-                                              isLargeShowcase || scene.template === 'image_showcase';
                                             const compressed = await compressCustomSlotPng(
                                               file,
-                                              uploadAsLarge ? 1280 : 800
+                                              1280
                                             );
                                             updateExplainerSlot(sIdx, slIdx, {
                                               customImageDataUrl: compressed.dataUrl,
                                               customImageWidth: compressed.width,
                                               customImageHeight: compressed.height,
                                               needsCustomPng: true,
-                                              recommendedMediaSize: uploadAsLarge ? 'large' : 'icon',
+                                              recommendedMediaSize: 'large',
                                             });
                                           } catch (err: any) {
                                             console.error('Custom image upload failed:', err);
@@ -7610,7 +7703,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold border border-amber-500/35">
-                            GENERATE FIRST ({(explainerRegenRate || 3).toFixed(2)} CREDITS)
+                            GENERATE FIRST ({explainerBtnCreditText.toUpperCase()})
                           </span>
                         )}
                       </div>
@@ -7704,7 +7797,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                           !currentStyle.noCaptions &&
                           (!currentStyle.motionExplainerPlan ||
                             currentStyle.motionExplainerPlan.scenes.length === 0)
-                        ? `First Click 'Generate AI Motion Graphics (${(explainerRegenRate || 3).toFixed(2)} Credits)' Above`
+                        ? `First Click 'Generate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'} (${explainerBtnCreditText})' Above`
                         : (!canUse1Month || currentStyle.resolution === '720p')
                         ? 'Generate 720p HD Subtitled Video'
                         : 'Generate 1080p Full HD Subtitled Video'}

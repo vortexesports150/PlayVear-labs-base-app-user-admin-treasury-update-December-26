@@ -131,6 +131,14 @@ export type MotionExplainerCaptionOutAnim =
   | 'pop_out'
   | 'blur_out';
 
+export type MotionExplainerTransition =
+  | 'none'
+  | 'cross_dissolve'
+  | 'zoom_through'
+  | 'whip_pan'
+  | 'flash_cut'
+  | 'glitch';
+
 export interface MotionExplainerAutoDirectorConfig {
   enabled: boolean;
   videoPipeline: MotionExplainerVideoPipeline;
@@ -143,6 +151,7 @@ export interface MotionExplainerAutoDirectorConfig {
   use3dLayouts?: boolean;
   lockStaticPresenter?: boolean;
   audioOnly?: boolean;
+  claudeCodedMotion?: boolean;
 }
 
 export interface MotionExplainerBox {
@@ -224,6 +233,18 @@ export interface MotionExplainerScene {
   pipCorner?: MotionExplainerPipCorner;
   presenterZoom?: number;
   sceneBox?: MotionExplainerBox;
+  transition?: MotionExplainerTransition;
+  codedSceneHtml?: string;
+  codedRenderMode?: 'html_svg' | 'template';
+  claudeDesignNotes?: string;
+}
+
+export interface MotionExplainerPlanBilling {
+  mode: 'explainer_gemini' | 'motion_graphics_claude' | 'fallback';
+  apiCostUsd: number;
+  apiCostCredits: number;
+  chargeCredits: number;
+  profitCredits: number;
 }
 
 export interface MotionExplainerPlan {
@@ -236,6 +257,7 @@ export interface MotionExplainerPlan {
   recommendedTheme?: MotionExplainerTheme;
   generationSource?: 'llm' | 'fallback';
   modelUsed?: string;
+  billing?: MotionExplainerPlanBilling;
   generatedAt: number;
 }
 
@@ -249,7 +271,9 @@ export interface PreviousExplainerPlanHint {
     shotMode?: MotionExplainerShotMode;
     fontFamily?: BengaliFontKey;
     enterAnim?: MotionExplainerEnterAnim;
+    transition?: MotionExplainerTransition;
     layout3d?: boolean;
+    slotIconIds?: string[];
   }>;
 }
 

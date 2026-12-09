@@ -28,6 +28,7 @@ import {
   Video as VideoIcon,
   Maximize2,
   Copy,
+  Sparkles,
 } from 'lucide-react';
 import { PlayvearIcon } from './PlayvearIcon';
 
@@ -38,6 +39,7 @@ interface HistoryModalProps {
   onDeleteItem: (id: string) => void;
   onClearAll: () => void;
   onSelectScript?: (script: string) => void;
+  onSelectVoiceToMotionGraphics?: (item: HistoryVoiceItem) => void;
   videoHistoryItems?: HistoryVideoItem[];
   onDeleteVideoItem?: (id: string) => void;
   onClearAllVideos?: () => void;
@@ -51,6 +53,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   onDeleteItem,
   onClearAll,
   onSelectScript,
+  onSelectVoiceToMotionGraphics,
   videoHistoryItems = [],
   onDeleteVideoItem,
   onClearAllVideos,
@@ -100,8 +103,8 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
   const handleDownloadItemSrt = (item: HistoryVoiceItem) => {
     const dur = item.duration || Math.max(2, Math.round(item.script.length / 13));
-    const fileName = generatePlayVearFileName(item.script, 'srt');
-    downloadSrtFile(item.script, dur, fileName);
+    const fileName = generatePlayVearFileName(item.script, 'srt', item.createdAt);
+    downloadSrtFile(item.script, dur, fileName, item.srtContent);
   };
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -388,6 +391,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   const filteredVoiceItems = searchQuery.trim()
     ? historyItems.filter(
         (item) =>
+          (item.title && item.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
           item.script.toLowerCase().includes(searchQuery.toLowerCase()) ||
           item.characterName.toLowerCase().includes(searchQuery.toLowerCase())
       )
@@ -541,27 +545,87 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                     const sizeMb = approxBytes > 0
                       ? `${(approxBytes / (1024 * 1024)).toFixed(2)} MB`
                       : `~${(((item.script || '').length * 0.002) || 0.2).toFixed(1)} MB`;
+                    const hasTimestampSrt = Boolean(
+                      item.hasExactSrt || (Array.isArray(item.wordTimestamps) && item.wordTimestamps.length > 0)
+                    );
+                    const scriptWords = String(item.script || '')
+                      .replace(/\s+/g, ' ')
+                      .trim()
+                      .split(' ')
+                      .filter(Boolean);
+                    const shortVoiceTitle =
+                      scriptWords.length === 0
+                        ? 'Untitled Voice'
+                        : scriptWords.length > 3
+                        ? `${scriptWords.slice(0, 3).join(' ')}...`
+                        : scriptWords.join(' ');
 
                     return (
                       <div
                         key={item.id}
                         id={`history-item-${item.id}`}
-                        className="px-3.5 py-2.5 rounded-xl border border-stone-800/80 bg-[#10141d] hover:border-stone-700 hover:bg-[#131823] transition-all flex items-center justify-between gap-3 text-xs"
+                        className="px-3.5 py-2.5 rounded-xl border border-stone-800/80 bg-[#10141d] hover:border-stone-700 hover:bg-[#131823] transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 text-xs"
                       >
-                        {/* Left: Date, Time & Size */}
-                        <div className="flex items-center gap-2.5 sm:gap-3.5 truncate font-mono text-stone-300">
-                          <span className="flex items-center gap-1 text-[11px] text-stone-300 shrink-0">
-                            <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                            {formatHistoryDateInEnglish(item.createdAt, item.formattedDate)}
-                          </span>
-                          <span className="text-stone-600">•</span>
-                          <span className="text-cyan-300/90 bg-cyan-950/60 px-2 py-0.5 rounded border border-cyan-500/30 text-[10px] shrink-0">
-                            {sizeMb}
-                          </span>
+                        {/* Top/Left: First 3 words Voice Name + Copy Icon, then Size, SRT & Time/Date last */}
+                        <div className="flex flex-col gap-1.5 w-full sm:w-auto sm:min-w-0 sm:flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="text-xs font-semibold text-stone-100 truncate leading-snug"
+                              title={shortVoiceTitle}
+                            >
+                              {shortVoiceTitle}
+                            </span>
+                            {item.script && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyScript(item.id, item.script)}
+                                title={copiedId === item.id ? 'Copied script' : 'Copy full script'}
+                                aria-label="Copy script"
+                                className="p-1 rounded-md text-stone-400 hover:text-cyan-300 hover:bg-cyan-950/50 border border-transparent hover:border-cyan-500/30 transition-colors cursor-pointer shrink-0"
+                              >
+                                {copiedId === item.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 font-mono text-stone-400">
+                            <span className="text-cyan-300/90 bg-cyan-950/60 px-1.5 py-0.5 rounded border border-cyan-500/30 text-[10px] shrink-0">
+                              {sizeMb}
+                            </span>
+                            {hasTimestampSrt && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadItemSrt(item)}
+                                title="Download timestamped SRT"
+                                className="text-emerald-300 bg-emerald-950/60 hover:bg-emerald-900/70 px-1.5 py-0.5 rounded border border-emerald-500/35 text-[10px] font-semibold shrink-0 transition-colors cursor-pointer"
+                              >
+                                SRT
+                              </button>
+                            )}
+                            <span className="text-stone-600">•</span>
+                            <span className="flex items-center gap-1 text-[10px] text-stone-400 shrink-0">
+                              <Clock className="w-3 h-3 text-cyan-400/80" />
+                              {formatHistoryDateInEnglish(item.createdAt, item.formattedDate)}
+                            </span>
+                          </div>
                         </div>
 
-                        {/* Right: Download & Delete */}
-                        <div className="flex items-center gap-2 shrink-0">
+                        {/* Bottom/Right: Motion Graphics, Download & Delete */}
+                        <div className="flex items-center justify-end gap-2 shrink-0 w-full sm:w-auto pt-1.5 sm:pt-0 border-t border-stone-800/60 sm:border-t-0">
+                          {onSelectVoiceToMotionGraphics && item.audioBase64 && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectVoiceToMotionGraphics(item)}
+                              className="px-2.5 py-1 bg-gradient-to-r from-cyan-950/90 to-teal-950/90 hover:from-cyan-900 hover:to-teal-900 active:scale-95 text-cyan-200 border border-cyan-500/45 font-semibold text-[11px] rounded-lg transition-all flex items-center gap-1 shadow-[0_0_10px_rgba(6,182,212,0.18)] cursor-pointer whitespace-nowrap"
+                              title="Create Motion Graphics video directly in Step 3"
+                            >
+                              <Sparkles className="w-3 h-3 text-cyan-300" />
+                              <span>Motion Graphics</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => downloadVoiceMP3(item)}

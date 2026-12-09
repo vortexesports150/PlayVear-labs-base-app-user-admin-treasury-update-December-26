@@ -692,6 +692,12 @@ function verifyAvatarCertificate(
 }
 
 const PRESET_VIDEO_IMAGE_PATHS = new Set<string>([
+  '/presets/bd-tv-anchor.webp',
+  '/presets/bd-keynote-speaker.webp',
+  '/presets/bd-tech-reviewer.webp',
+  '/presets/us-street-creator.webp',
+  '/presets/bd-greenscreen-boy.webp',
+  '/presets/studio-backdrop.webp',
   '/src/assets/images/bd_tv_anchor_presenter_1792633346511.webp',
   '/src/assets/images/sample_presenter_female_1792623750052.webp',
   '/src/assets/images/bd_content_creator_presenter_1792633348521.webp',
@@ -1922,11 +1928,19 @@ async function startServer() {
   });
 
   // Baseline security headers (omitting X-Frame-Options so AI Studio iframe embed works)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('Permissions-Policy', 'camera=*, microphone=*, geolocation=()');
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      (req.path.startsWith('/fonts/') ||
+        req.path.startsWith('/explainer-svg/') ||
+        req.path.startsWith('/explainer-icons/'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
     next();
   });
 

@@ -256,26 +256,42 @@ export async function claimRestoredAccountIfNeeded(user: FirebaseUser): Promise<
  * Synchronize authenticated user profile to Firestore
  */
 export async function syncUserToFirestore(user: FirebaseUser): Promise<void> {
-  if (!user) return;
+  if (!user?.uid) return;
   const claimed = await claimRestoredAccountIfNeeded(user);
   if (claimed) return;
 
-  await setDoc(
-    doc(db, 'users', user.uid),
-    {
-      uid: user.uid,
-      email: user.email || '',
-      displayName: user.displayName || user.email?.split('@')[0] || 'User',
-      photoURL: user.photoURL || '',
-      updatedAt: new Date().toISOString()
-    },
-    { merge: true }
-  );
+  const userRef = doc(db, 'users', user.uid);
+  const nowIso = new Date().toISOString();
+  const displayName = user.displayName || user.email?.split('@')[0] || 'User';
+  const photoURL = user.photoURL || '';
 
-  const userDoc = await safeGetDoc(doc(db, 'users', user.uid));
-  const userData = (userDoc.data() as any) || {};
-  if (!userDoc.exists() || userData.credits === undefined) {
-    await setDoc(doc(db, 'users', user.uid), { credits: 0.00 }, { merge: true });
+  try {
+    const userDoc = await safeGetDoc(userRef);
+    if (!userDoc.exists()) {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email: user.email || '',
+        displayName,
+        photoURL,
+        credits: 0.00,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return;
+    }
+
+    const userData = (userDoc.data() as any) || {};
+    const updatePayload: Record<string, any> = {
+      displayName,
+      photoURL,
+      updatedAt: nowIso,
+    };
+    if (userData.credits === undefined && userData.credit === undefined) {
+      updatePayload.credits = 0.00;
+    }
+    await updateDoc(userRef, updatePayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
   }
 }
 
@@ -496,6 +512,60 @@ export function roundCredits(amount: number): number {
   return Math.round(amount * 100) / 100;
 }
 
+export const CREDITS_SYNCED_EVENT = 'playvear-credits-synced';
+
+function broadcastCreditsSync(userId: string, credits: number): void {
+  const rounded = Math.max(0, roundCredits(credits));
+  try {
+    localStorage.setItem(`playvear_cached_credits_${userId}`, String(rounded));
+  } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(CREDITS_SYNCED_EVENT, {
+        detail: { uid: userId, credits: rounded },
+      })
+    );
+  }
+}
+
+export interface LiveCreditCheckResult {
+  ok: boolean;
+  exists: boolean;
+  credits: number;
+}
+
+/**
+ * Strictly reads the user's live credit balance directly from Firestore server (`getDocFromServer`),
+ * bypassing IndexedDB/localStorage cache completely. Used before any generation or render.
+ */
+export async function getLiveUserCreditsFromServer(
+  userId: string
+): Promise<LiveCreditCheckResult> {
+  if (!userId) {
+    return { ok: false, exists: false, credits: 0 };
+  }
+  const userRef = doc(db, 'users', userId);
+  try {
+    const snap = await getDocFromServer(userRef);
+    if (!snap.exists()) {
+      return { ok: true, exists: false, credits: 0 };
+    }
+    const data = (snap.data() as any) || {};
+    const rawCredits =
+      typeof data.credits === 'number'
+        ? data.credits
+        : typeof data.credit === 'number'
+        ? data.credit
+        : 0;
+    const credits = Math.max(0, roundCredits(rawCredits));
+    broadcastCreditsSync(userId, credits);
+    return { ok: true, exists: true, credits };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${userId}`);
+    return { ok: false, exists: false, credits: 0 };
+  }
+}
+
 export interface CreditChargeResult {
   success: boolean;
   reason?: 'insufficient_credits' | 'invalid_amount' | 'user_not_found' | 'error';
@@ -579,6 +649,9 @@ export async function chargeUserCreditsUpfront(
       };
     });
 
+    if (typeof result.remainingBalance === 'number') {
+      broadcastCreditsSync(userId, result.remainingBalance);
+    }
     return result;
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `users/${userId}`);
@@ -610,7 +683,7 @@ export async function refundUserCredits(
       await new Promise((r) => setTimeout(r, delays[attempt]));
     }
     try {
-      const ok = await runTransaction(db, async (tx) => {
+      const refundedNextBalance = await runTransaction(db, async (tx) => {
         const snap = await tx.get(userRef);
         if (!snap.exists()) return false;
         const data = (snap.data() as any) || {};
@@ -626,9 +699,10 @@ export async function refundUserCredits(
           credits: nextBalance,
           updatedAt: new Date().toISOString(),
         });
-        return true;
+        return nextBalance;
       });
-      if (ok) {
+      if (typeof refundedNextBalance === 'number') {
+        broadcastCreditsSync(userId, refundedNextBalance);
         console.info(
           `[Credits] Refunded ${refundAmount.toFixed(2)} credits to user ${userId}${reason ? ` (${reason})` : ''}`
         );
@@ -647,6 +721,7 @@ export async function refundUserCredits(
       credits: increment(refundAmount),
       updatedAt: new Date().toISOString(),
     });
+    void getLiveUserCreditsFromServer(userId);
     console.info(
       `[Credits] Refunded ${refundAmount.toFixed(2)} credits via increment fallback${reason ? ` (${reason})` : ''}`
     );
@@ -658,7 +733,7 @@ export async function refundUserCredits(
 }
 
 /**
- * Check live balance and secure credits for an active generation.
+ * Check live balance directly from Firestore database and secure credits for an active generation.
  * Credits are atomically deducted on `commit()` when output is successfully delivered.
  * If generation fails, `refund()` resolves immediately without taking user credits.
  */
@@ -679,10 +754,20 @@ export async function holdUserCreditsUpfront(
     };
   }
 
-  const userRef = doc(db, 'users', userId);
   try {
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
+    const liveRes = await getLiveUserCreditsFromServer(userId);
+    if (!liveRes.ok) {
+      return {
+        charged: false,
+        chargedAmount: 0,
+        reason: 'error',
+        previousBalance: 0,
+        remainingBalance: 0,
+        commit: () => {},
+        refund: async () => false,
+      };
+    }
+    if (!liveRes.exists) {
       return {
         charged: false,
         chargedAmount: 0,
@@ -694,14 +779,7 @@ export async function holdUserCreditsUpfront(
       };
     }
 
-    const data = (snap.data() as any) || {};
-    const rawCredits =
-      typeof data.credits === 'number'
-        ? data.credits
-        : typeof data.credit === 'number'
-        ? data.credit
-        : 0;
-    const currentBalance = roundCredits(rawCredits);
+    const currentBalance = liveRes.credits;
 
     if (currentBalance < chargeAmount) {
       return {
@@ -1738,7 +1816,7 @@ export async function purchaseAccessPassWithCredits(
 
   const userRef = doc(db, 'users', userId);
   try {
-    return await runTransaction(db, async (tx) => {
+    const txResult = await runTransaction(db, async (tx) => {
       const snap = await tx.get(userRef);
       if (!snap.exists()) {
         return { success: false, reason: 'not_found' as const };
@@ -1800,6 +1878,10 @@ export async function purchaseAccessPassWithCredits(
         expiresAt: nextExpiresAt,
       };
     });
+    if (typeof txResult.remainingBalance === 'number') {
+      broadcastCreditsSync(userId, txResult.remainingBalance);
+    }
+    return txResult;
   } catch (e) {
     handleFirestoreError(e, OperationType.UPDATE, `users/${userId}`);
     return { success: false, reason: 'error' };

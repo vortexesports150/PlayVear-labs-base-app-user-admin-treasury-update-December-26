@@ -273,8 +273,20 @@ export function getExplainerIconUrl(iconId?: string): string {
   return `/explainer-icons/${safeId}.png`;
 }
 
-export function findFallbackIconId(text: string, index = 0): string {
-  const lower = (text || '').toLowerCase();
+export function findFallbackIconId(
+  text: string,
+  index = 0,
+  usedIconIds?: Set<string>
+): string {
+  const cleanText = (text || '')
+    .toLowerCase()
+    .replace(/[.,!?|।,:;'"`~()[\]{}<>/\\+*=_-]+/g, ' ')
+    .trim();
+  const tokens = cleanText.split(/\s+/).filter((t) => t.length >= 2);
+
+  let bestId: string | null = null;
+  let bestScore = 0;
+
   for (const item of EXPLAINER_ICON_CATALOG) {
     if (
       item.category === 'numbers' ||
@@ -284,10 +296,46 @@ export function findFallbackIconId(text: string, index = 0): string {
     ) {
       continue;
     }
-    if (item.keywords.some((kw) => lower.includes(kw))) {
-      return item.id;
+
+    let score = 0;
+    const labelLower = item.label.toLowerCase();
+
+    for (const kw of item.keywords) {
+      const kwLower = kw.toLowerCase();
+      if (!kwLower) continue;
+      if (cleanText && cleanText.includes(kwLower)) {
+        score += kwLower.length >= 4 ? 12 : 7;
+      } else if (tokens.some((tok) => kwLower.includes(tok) || tok.includes(kwLower))) {
+        score += 5;
+      }
+    }
+
+    for (const tok of tokens) {
+      if (labelLower.includes(tok) || item.id.toLowerCase().includes(tok)) {
+        score += 6;
+      }
+    }
+
+    if (score <= 0) continue;
+
+    // Prefer vector SVGs slightly on ties and strongly avoid repeating already-used icons
+    if (item.format === 'svg' || item.id.startsWith('svg_')) {
+      score += 2;
+    }
+    if (usedIconIds?.has(item.id)) {
+      score -= 30;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = item.id;
     }
   }
+
+  if (bestId && bestScore >= 4 && !usedIconIds?.has(bestId)) {
+    return bestId;
+  }
+
   const fallbackPool = [
     'svg_brain_spark',
     'svg_scaling_x10',
@@ -299,6 +347,44 @@ export function findFallbackIconId(text: string, index = 0): string {
     'svg_hub_spoke',
     'svg_cashflow_pipe',
     'svg_brand_aura',
+    'svg_rocket_boost',
+    'svg_funnel_stage',
+    'svg_mind_map',
+    'svg_cycle_loop',
+    'svg_pyramid_tiers',
+    'svg_trophy_win',
+    'svg_lightbulb_idea',
+    'svg_gear_engine',
+    'svg_shield_guard',
+    'svg_chart_growth',
+    'svg_video_play_paper',
+    'svg_mic_studio',
+    'svg_compass_north',
+    'svg_crown_leader',
+    'svg_clock_urgency',
+    'svg_radar_scan',
+    'svg_prism_spectrum',
+    'svg_bridge_gap',
+    'svg_puzzle_sync',
+    'svg_magnet_leads',
+    'svg_ab_split',
+    'svg_ai_spark_chip',
+    'svg_pie_share',
+    'svg_checklist_flow',
+    'svg_milestone_flag',
+    'svg_scale_balance',
+    'svg_cloud_infra',
+    'svg_lock_vault',
+    'svg_globe_reach',
+    'svg_atom_core',
   ];
-  return fallbackPool[index % fallbackPool.length];
+
+  const startIdx = Math.abs(index) % fallbackPool.length;
+  for (let step = 0; step < fallbackPool.length; step++) {
+    const candidate = fallbackPool[(startIdx + step) % fallbackPool.length];
+    if (EXPLAINER_ICON_IDS.has(candidate) && !usedIconIds?.has(candidate)) {
+      return candidate;
+    }
+  }
+  return bestId && EXPLAINER_ICON_IDS.has(bestId) ? bestId : fallbackPool[startIdx];
 }

@@ -7,7 +7,7 @@ export const PRESET_PRESENTERS: PresetPresenter[] = [
     banglaName: 'Rakib Hasan',
     title: 'TV Presenter',
     role: 'TV News Anchor',
-    imagePath: '/src/assets/images/bd_tv_anchor_presenter_1792633346511.webp',
+    imagePath: '/presets/bd-tv-anchor.webp',
     recommendedPrompt:
       'Keep the reference photo subject, face, teeth, smile, clothing, and background 100% identical and unchanged. Maintain natural speech cadence, subtle eye blinks, clean mouth articulation, and realistic head motion with perfect audio lip-sync.',
     audioName: 'TV Presenter Bulletin (12s)',
@@ -20,7 +20,7 @@ export const PRESET_PRESENTERS: PresetPresenter[] = [
     banglaName: 'Sharmin Akter',
     title: 'Keynote Speaker',
     role: 'Summit Keynote Speaker',
-    imagePath: '/src/assets/images/sample_presenter_female_1792623750052.webp',
+    imagePath: '/presets/bd-keynote-speaker.webp',
     recommendedPrompt:
       'Preserve the subject facial features, teeth, warm smile, and clothing exactly as shown in the reference image. Deliver a compelling, realistic keynote presentation with authentic head movements, natural blinks, and flawless lip-sync.',
     audioName: 'Keynote Speaker Speech (12s)',
@@ -33,7 +33,7 @@ export const PRESET_PRESENTERS: PresetPresenter[] = [
     banglaName: 'Taniya Rahman',
     title: 'Tech Reviewer',
     role: 'Tech Host & Reviewer',
-    imagePath: '/src/assets/images/bd_content_creator_presenter_1792633348521.webp',
+    imagePath: '/presets/bd-tech-reviewer.webp',
     recommendedPrompt:
       'Maintain 100% consistency with the reference image face, hair, outfit, and background. Present an engaging, high-energy tech review with vivid facial expressions, natural gestures, and crisp lip-sync matching the audio.',
     audioName: 'Tech Reviewer Podcast (12s)',
@@ -46,16 +46,29 @@ export const PRESET_PRESENTERS: PresetPresenter[] = [
     banglaName: 'Marcus Vance',
     title: 'Street Creator',
     role: 'US Street Vlogger',
-    imagePath: '/src/assets/images/us_street_creator_1794826215564.webp',
+    imagePath: '/presets/us-street-creator.webp',
     recommendedPrompt:
       'Keep the creator, facial expressions, outfit, lapel mic, phone setup, and American city sidewalk background 100% consistent with the reference image. Deliver an engaging on-the-street vlog monologue with natural eye contact, expressive mouth movement, and accurate audio lip-sync.',
     audioName: 'Street Vlog Narration (12s)',
     audioStyle: 'creator',
     duration: 12,
   },
+  {
+    id: 'bd-greenscreen-boy',
+    name: 'Arafat Rahman',
+    banglaName: 'Arafat Rahman',
+    title: 'Green Screen',
+    role: 'Green Screen Presenter',
+    imagePath: '/presets/bd-greenscreen-boy.webp',
+    recommendedPrompt:
+      'Keep the young presenter face, hair, expression, dark polo shirt, and solid green screen studio background 100% identical and distortion-free. Deliver natural spoken narration with steady eye contact, subtle head motion, natural blinks, and accurate audio lip-sync.',
+    audioName: 'Green Screen Vlog (12s)',
+    audioStyle: 'creator',
+    duration: 12,
+  },
 ];
 
-export const STUDIO_BACKDROP = '/src/assets/images/sample_studio_backdrop_1792623750431.webp';
+export const STUDIO_BACKDROP = '/presets/studio-backdrop.webp';
 
 export const PROMPT_PRESETS = [
   {

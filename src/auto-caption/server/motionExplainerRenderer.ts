@@ -244,7 +244,7 @@ function buildAssPlacementAndAnim(params: {
 }): string {
   const { x, y, align, maxW, fontSize, linesCount, enterAnim, kineticZoom, isPunch } = params;
   if (!kineticZoom) {
-    return `\\pos(${x},${y})\\fad(140,100)`;
+    return `\\pos(${x},${y})\\fad(30,45)`;
   }
 
   const blockH = Math.max(fontSize * 1.4, fontSize * 1.3 * Math.max(1, linesCount) + 28);
@@ -259,24 +259,56 @@ function buildAssPlacementAndAnim(params: {
 
   switch (enterAnim) {
     case 'slide_up':
-      return `\\move(${x},${y + 24},${x},${y},0,150)\\fad(35,85)`;
+      return `\\move(${x},${y + 40},${x},${y},0,60)\\fad(30,45)`;
     case 'slide_left':
-      return `\\move(${x + 32},${y},${x},${y},0,150)\\fad(35,85)`;
+      return `\\move(${x + 45},${y},${x},${y},0,60)\\fad(30,45)`;
     case 'elastic_bounce':
-      return `\\pos(${x},${y})\\fscx65\\fscy65\\fad(35,85)\\t(0,110,\\fscx110\\fscy110)\\t(110,190,\\fscx100\\fscy100)`;
+      return `\\pos(${x},${y})\\fscx75\\fscy75\\fad(30,45)\\t(0,40,\\fscx108\\fscy108)\\t(40,70,\\fscx100\\fscy100)`;
     case 'draw_sweep':
-      return `\\pos(${x},${y})\\clip(${cLeft},${cTop},${cLeft + 12},${cBot})\\t(0,170,\\clip(${cLeft},${cTop},${cRight},${cBot}))\\fad(35,85)`;
+      return `\\pos(${x},${y})\\clip(${cLeft},${cTop},${cLeft + 8},${cBot})\\t(0,65,\\clip(${cLeft},${cTop},${cRight},${cBot}))\\fad(30,45)`;
     case 'type_reveal':
-      return `\\pos(${x},${y})\\clip(${cLeft},${cTop},${cLeft + 12},${cBot})\\t(0,200,\\clip(${cLeft},${cTop},${cRight},${cBot}))`;
+      return `\\pos(${x},${y})\\clip(${cLeft},${cTop},${cLeft + 8},${cBot})\\t(0,70,\\clip(${cLeft},${cTop},${cRight},${cBot}))`;
     case 'zoom_blur':
-      return `\\pos(${x},${y})\\fscx128\\fscy128\\blur5\\fad(35,85)\\t(0,165,\\fscx100\\fscy100\\blur0)`;
+      return `\\pos(${x},${y})\\fscx125\\fscy125\\blur6\\fad(30,45)\\t(0,60,\\fscx100\\fscy100\\blur0)`;
     case 'split_unfold':
-      return `\\pos(${x},${y})\\fscx40\\fscy100\\fad(35,85)\\t(0,145,\\fscx104\\fscy100)\\t(145,200,\\fscx100\\fscy100)`;
+      return `\\pos(${x},${y})\\fscx45\\fscy100\\fad(30,45)\\t(0,40,\\fscx106\\fscy100)\\t(40,65,\\fscx100\\fscy100)`;
     case 'kinetic_pop':
     default:
       return isPunch
-        ? `\\pos(${x},${y})\\fscx145\\fscy145\\fad(35,85)\\t(0,120,\\fscx95\\fscy95)\\t(120,200,\\fscx100\\fscy100)`
-        : `\\pos(${x},${y})\\fscx118\\fscy118\\fad(35,85)\\t(0,140,\\fscx100\\fscy100)`;
+        ? `\\pos(${x},${y})\\fscx60\\fscy60\\fad(30,45)\\t(0,40,\\fscx112\\fscy112)\\t(40,65,\\fscx100\\fscy100)`
+        : `\\pos(${x},${y})\\fscx75\\fscy75\\fad(30,45)\\t(0,35,\\fscx106\\fscy106)\\t(35,55,\\fscx100\\fscy100)`;
+  }
+}
+
+function buildAssCardTransform(
+  cx: number,
+  cy: number,
+  cr: { x: number; y: number; w: number; h: number },
+  enterAnim: MotionExplainerEnterAnim,
+  isPunch: boolean,
+  kineticZoom: boolean
+): string {
+  if (!kineticZoom) return `\\pos(${cx},${cy})\\fad(30,45)`;
+  switch (enterAnim) {
+    case 'slide_up':
+      return `\\move(${cx},${cy + 36},${cx},${cy},0,55)\\fad(30,45)`;
+    case 'slide_left':
+      return `\\move(${cx + 40},${cy},${cx},${cy},0,55)\\fad(30,45)`;
+    case 'elastic_bounce':
+      return `\\pos(${cx},${cy})\\fscx75\\fscy75\\fad(30,45)\\t(0,40,\\fscx108\\fscy108)\\t(40,70,\\fscx100\\fscy100)`;
+    case 'draw_sweep':
+      return `\\pos(${cx},${cy})\\clip(${cr.x},${cr.y},${cr.x + 8},${cr.y + cr.h})\\t(0,65,\\clip(${cr.x},${cr.y},${cr.x + cr.w},${cr.y + cr.h}))\\fad(30,45)`;
+    case 'type_reveal':
+      return `\\pos(${cx},${cy})\\clip(${cr.x},${cr.y},${cr.x + 8},${cr.y + cr.h})\\t(0,70,\\clip(${cr.x},${cr.y},${cr.x + cr.w},${cr.y + cr.h}))`;
+    case 'zoom_blur':
+      return `\\pos(${cx},${cy})\\fscx120\\fscy120\\blur5\\fad(30,45)\\t(0,60,\\fscx100\\fscy100\\blur0)`;
+    case 'split_unfold':
+      return `\\pos(${cx},${cy})\\fscx45\\fscy100\\fad(30,45)\\t(0,40,\\fscx106\\fscy100)\\t(40,65,\\fscx100\\fscy100)`;
+    case 'kinetic_pop':
+    default:
+      return isPunch
+        ? `\\pos(${cx},${cy})\\fscx60\\fscy60\\fad(30,45)\\t(0,40,\\fscx110\\fscy110)\\t(40,65,\\fscx100\\fscy100)`
+        : `\\pos(${cx},${cy})\\fscx75\\fscy75\\fad(30,45)\\t(0,35,\\fscx105\\fscy105)\\t(35,50,\\fscx100\\fscy100)`;
   }
 }
 
@@ -288,59 +320,59 @@ function buildKineticCaptionAssAnimTags(params: {
   durMs: number;
 }): string {
   const { x, y, inAnim, outAnim, durMs } = params;
-  const inEnd = Math.min(260, Math.max(120, Math.round(durMs * 0.3)));
-  const outDur = Math.min(220, Math.max(100, Math.round(durMs * 0.25)));
+  const inEnd = Math.min(65, Math.max(35, Math.round(durMs * 0.15)));
+  const outDur = Math.min(70, Math.max(40, Math.round(durMs * 0.15)));
   const outStart = Math.max(inEnd + 20, durMs - outDur);
 
-  let inTag = `\\pos(${x},${y})\\fscx50\\fscy50\\t(0,${inEnd},\\fscx110\\fscy110)\\t(${inEnd},${inEnd + 90},\\fscx100\\fscy100)`;
+  let inTag = `\\pos(${x},${y})\\fscx75\\fscy75\\t(0,${inEnd},\\fscx108\\fscy108)\\t(${inEnd},${inEnd + 35},\\fscx100\\fscy100)`;
   switch (inAnim) {
     case 'slide_up':
-      inTag = `\\move(${x},${y + 62},${x},${y},0,${inEnd})`;
+      inTag = `\\move(${x},${y + 40},${x},${y},0,${inEnd})`;
       break;
     case 'slide_left':
-      inTag = `\\move(${x + 86},${y},${x},${y},0,${inEnd})`;
+      inTag = `\\move(${x + 50},${y},${x},${y},0,${inEnd})`;
       break;
     case 'slide_right':
-      inTag = `\\move(${x - 86},${y},${x},${y},0,${inEnd})`;
+      inTag = `\\move(${x - 50},${y},${x},${y},0,${inEnd})`;
       break;
     case 'zoom_in':
-      inTag = `\\pos(${x},${y})\\fscx175\\fscy175\\t(0,${inEnd},\\fscx100\\fscy100)`;
+      inTag = `\\pos(${x},${y})\\fscx135\\fscy135\\t(0,${inEnd},\\fscx100\\fscy100)`;
       break;
     case 'elastic_drop':
-      inTag = `\\move(${x},${y - 54},${x},${y},0,${inEnd})\\fscx84\\fscy84\\t(0,${inEnd},\\fscx106\\fscy106)\\t(${inEnd},${inEnd + 80},\\fscx100\\fscy100)`;
+      inTag = `\\move(${x},${y - 36},${x},${y},0,${inEnd})\\fscx88\\fscy88\\t(0,${inEnd},\\fscx106\\fscy106)\\t(${inEnd},${inEnd + 35},\\fscx100\\fscy100)`;
       break;
     case 'blur_focus':
-      inTag = `\\pos(${x},${y})\\blur12\\fscx128\\fscy128\\t(0,${inEnd},\\blur0\\fscx100\\fscy100)`;
+      inTag = `\\pos(${x},${y})\\blur6\\fscx115\\fscy115\\t(0,${inEnd},\\blur0\\fscx100\\fscy100)`;
       break;
     case 'fade':
       inTag = `\\pos(${x},${y})`;
       break;
     case 'pop_bounce':
     default:
-      inTag = `\\pos(${x},${y})\\fscx45\\fscy45\\t(0,${inEnd},\\fscx114\\fscy114)\\t(${inEnd},${inEnd + 80},\\fscx100\\fscy100)`;
+      inTag = `\\pos(${x},${y})\\fscx65\\fscy65\\t(0,${inEnd},\\fscx110\\fscy110)\\t(${inEnd},${inEnd + 35},\\fscx100\\fscy100)`;
       break;
   }
 
-  let outTag = `\\fad(110,${outDur})`;
+  let outTag = `\\fad(30,${outDur})`;
   switch (outAnim) {
     case 'zoom_out':
-      outTag = `\\fad(90,${outDur})\\t(${outStart},${durMs},\\fscx60\\fscy60\\alpha&HFF&)`;
+      outTag = `\\fad(30,${outDur})\\t(${outStart},${durMs},\\fscx75\\fscy75\\alpha&HFF&)`;
       break;
     case 'pop_out':
-      outTag = `\\fad(90,${outDur})\\t(${outStart},${durMs},\\fscx135\\fscy135\\alpha&HFF&)`;
+      outTag = `\\fad(30,${outDur})\\t(${outStart},${durMs},\\fscx120\\fscy120\\alpha&HFF&)`;
       break;
     case 'blur_out':
-      outTag = `\\fad(90,${outDur})\\t(${outStart},${durMs},\\blur12\\alpha&HFF&)`;
+      outTag = `\\fad(30,${outDur})\\t(${outStart},${durMs},\\blur6\\alpha&HFF&)`;
       break;
     case 'slide_down':
     case 'slide_up':
     case 'slide_left':
     case 'slide_right':
-      outTag = `\\fad(90,${outDur})\\t(${outStart},${durMs},\\fscx85\\fscy85\\alpha&HFF&)`;
+      outTag = `\\fad(30,${outDur})\\t(${outStart},${durMs},\\fscx90\\fscy90\\alpha&HFF&)`;
       break;
     case 'fade':
     default:
-      outTag = `\\fad(140,${outDur})`;
+      outTag = `\\fad(30,${outDur})`;
       break;
   }
 
@@ -357,7 +389,9 @@ export function generateMotionExplainerAss(
   videoDuration?: number,
   directorConfig?: Partial<MotionExplainerAutoDirectorConfig> | null,
   useGreenScreen?: boolean,
-  behindPresenter?: boolean
+  behindPresenter?: boolean,
+  skipStructuredSceneIds?: Set<string>,
+  noCaptions?: boolean
 ): string {
   const director = resolveExplainerDirectorConfig(directorConfig, useGreenScreen);
   const aspectRatio = inferAspectRatioFromDimensions(videoWidth, videoHeight);
@@ -510,6 +544,85 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       }
     }
 
+    // Chromium Coded HTML/CSS/SVG Scene: skip ASS template boxes/cards/diagrams and render crisp synced spoken Bengali captions outside boxRect
+    if (skipStructuredSceneIds?.has(scene.id)) {
+      if (!noCaptions) {
+        const capFontSize = Math.max(36, Math.round(Math.min(canonical.w, canonical.h) * 0.044));
+        const capMaxW = Math.round(canonical.w * 0.88);
+        const capCx = Math.round(canonical.w / 2);
+        const spaceBelow = canonical.h - (boxRect.y + boxRect.h);
+        const capY =
+          spaceBelow >= 115
+            ? Math.round(boxRect.y + boxRect.h + Math.min(82, spaceBelow * 0.45))
+            : boxRect.y >= 150
+            ? Math.round(boxRect.y - 54)
+            : Math.round(canonical.h * 0.90);
+
+        const sortedSlots = [...(scene.slots || [])]
+          .filter((sl) => (sl.label || '').trim().length > 0)
+          .sort((a, b) => (Number(a.revealAtSec) || startSec) - (Number(b.revealAtSec) || startSec));
+
+        const capChunks: Array<{ start: number; end: number; text: string; importantWords?: string[] }> =
+          [];
+        if (sortedSlots.length > 0) {
+          for (let ci = 0; ci < sortedSlots.length; ci++) {
+            const sl = sortedSlots[ci];
+            const cStart = Math.max(
+              startSec,
+              Math.min(endSec - 0.12, ci === 0 ? startSec : Number(sl.revealAtSec) || startSec)
+            );
+            const nextStart =
+              ci + 1 < sortedSlots.length
+                ? Math.max(cStart + 0.15, Number(sortedSlots[ci + 1].revealAtSec) || endSec)
+                : endSec;
+            const cEnd = Math.min(endSec, Math.max(cStart + 0.2, nextStart));
+            const txt = sl.label.trim();
+            if (txt) {
+              capChunks.push({
+                start: cStart,
+                end: cEnd,
+                text: txt,
+                importantWords: sl.importantWords || scene.importantWords,
+              });
+            }
+          }
+        } else if ((scene.title || '').trim()) {
+          capChunks.push({
+            start: startSec,
+            end: endSec,
+            text: scene.title.trim(),
+            importantWords: scene.importantWords,
+          });
+        }
+
+        for (const chunk of capChunks) {
+          const cStartAss = formatAssTime(chunk.start);
+          const cEndAss = formatAssTime(chunk.end);
+          const fitted = fitExplainerText(chunk.text, capMaxW, capFontSize, 2);
+          const capFmt = formatAssMultilineExplainerText(
+            fitted.text,
+            sceneFont,
+            sceneEnFont,
+            capFontSize,
+            'FFFFFF',
+            importantBGR,
+            chunk.importantWords,
+            false
+          );
+          const anim = `\\pos(${capCx},${capY})\\fscx92\\fscy92\\t(0,95,\\fscx100\\fscy100)\\fad(35,45)`;
+          if (hasGlow) {
+            lines.push(
+              `Dialogue: 5,${cStartAss},${cEndAss},ExplainerTitle,,0,0,0,,{\\an5${anim}\\fn${sceneFont}\\fs${capFontSize}\\1c&H${glowBGR}&\\1a&HA5&\\bord5\\3c&H${glowBGR}&\\3a&HB5&\\blur8\\shad0}${capFmt.assText}`
+            );
+          }
+          lines.push(
+            `Dialogue: 6,${cStartAss},${cEndAss},ExplainerTitle,,0,0,0,,{\\an5${anim}\\fn${sceneFont}\\fs${capFontSize}\\1c&HFFFFFF&\\bord3.2\\3c&H05070D&\\shad1.6}${capFmt.assText}`
+          );
+        }
+      }
+      continue;
+    }
+
     // Layer 1: Outer Explainer Container Backdrop + Border (only when NOT floating clear)
     if (!isTransparent) {
       const boxAlpha = 'BE';
@@ -602,6 +715,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       scene.importantWords,
       false
     );
+    const sceneEnterAnim = scene.enterAnim || palette.enterAnim;
     const titlePlacement = buildAssPlacementAndAnim({
       x: layout.titleSpec.x,
       y: layout.titleSpec.y,
@@ -609,7 +723,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       maxW: layout.titleSpec.maxW,
       fontSize: titleFitFont,
       linesCount: layout.titleSpec.fittedLines?.length || 1,
-      enterAnim: palette.enterAnim,
+      enterAnim: sceneEnterAnim,
       kineticZoom: director.autoKineticZoom,
       isPunch: scene.template === 'headline' || titleFmt.hasImportantMatch,
     });
@@ -643,7 +757,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           maxW: layout.titleSpec.maxW,
           fontSize: titleFitFont,
           linesCount: layout.titleSpec.fittedLines?.length || 1,
-          enterAnim: palette.enterAnim,
+          enterAnim: sceneEnterAnim,
           kineticZoom: director.autoKineticZoom,
           isPunch: scene.template === 'headline' || titleFmt.hasImportantMatch,
         });
@@ -674,57 +788,59 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         false
       );
       lines.push(
-        `Dialogue: 4,${startAss},${endAss},ExplainerSub,,0,0,0,,{\\an${subAn}\\pos(${layout.subtitleSpec.x},${layout.subtitleSpec.y})\\fn${sceneFont}\\fs${subFitFont}\\1c&H${subTextBGR}&\\fad(160,110)}${subFmt.assText}`
+        `Dialogue: 4,${startAss},${endAss},ExplainerSub,,0,0,0,,{\\an${subAn}\\move(${layout.subtitleSpec.x},${layout.subtitleSpec.y + 24},${layout.subtitleSpec.x},${layout.subtitleSpec.y},0,55)\\fn${sceneFont}\\fs${subFitFont}\\1c&H${subTextBGR}&\\fad(30,45)}${subFmt.assText}`
       );
     }
 
     // Layer 3b: Stat Highlight Animated Progress Bar
     if (layout.statBar) {
       const sb = layout.statBar;
-      const sbReveal = Math.max(startSec, Math.min(endSec - 0.2, sb.revealAtSec));
+      const sbReveal = Math.max(startSec, Math.min(endSec - 0.08, sb.revealAtSec - 0.03));
       const sbStartAss = formatAssTime(sbReveal);
       const trackCx = Math.round(sb.x + sb.w / 2);
       const trackCy = Math.round(sb.y + sb.h / 2);
       const fillW = Math.max(sb.h, Math.round(sb.w * (sb.percent / 100)));
 
-      const statFitText =
-        sb.labelPos.fittedText ??
-        fitExplainerText(sb.labelText, sb.labelPos.maxW, sb.labelPos.fontSize, 1).text;
-      const statFmt = formatAssMultilineExplainerText(
-        statFitText,
-        sceneFont,
-        sceneEnFont,
-        sb.labelPos.fontSize,
-        titleBGR,
-        importantBGR,
-        scene.importantWords
-      );
-      lines.push(
-        `Dialogue: 4,${sbStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an4\\pos(${sb.labelPos.x},${sb.labelPos.y})\\fn${sceneFont}\\fs${sb.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(160,120)}${statFmt.assText}`
-      );
+      if (sb.labelText && sb.labelText.trim()) {
+        const statFitText =
+          sb.labelPos.fittedText ??
+          fitExplainerText(sb.labelText, sb.labelPos.maxW, sb.labelPos.fontSize, 1).text;
+        const statFmt = formatAssMultilineExplainerText(
+          statFitText,
+          sceneFont,
+          sceneEnFont,
+          sb.labelPos.fontSize,
+          titleBGR,
+          importantBGR,
+          scene.importantWords
+        );
+        lines.push(
+          `Dialogue: 4,${sbStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an4\\pos(${sb.labelPos.x},${sb.labelPos.y})\\fn${sceneFont}\\fs${sb.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(30,45)}${statFmt.assText}`
+        );
+      }
       const pctZoom = director.autoKineticZoom
-        ? `\\fscx210\\fscy210\\fad(100,100)\\t(0,220,\\fscx92\\fscy92)\\t(220,360,\\fscx108\\fscy108)\\t(360,480,\\fscx100\\fscy100)`
-        : `\\fad(120,100)`;
+        ? `\\fscx130\\fscy130\\fad(30,45)\\t(0,35,\\fscx95\\fscy95)\\t(35,65,\\fscx100\\fscy100)`
+        : `\\fad(30,45)`;
       lines.push(
         `Dialogue: 4,${sbStartAss},${endAss},ExplainerTitle,,0,0,0,,{\\an6\\pos(${sb.percentPos.x},${sb.percentPos.y})\\fn${sceneEnFont}\\fs${sb.percentPos.fontSize}\\1c&H${importantBGR}&${safeOutlinePrefix}${pctZoom}}${sb.percent}%`
       );
 
       if (is3dLayout) {
         lines.push(
-          `Dialogue: 1,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy + 5})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(140,120)}${buildRoundedBoxPath(sb.w, sb.h, sb.r)}{\\p0}`
+          `Dialogue: 1,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy + 5})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(30,45)}${buildRoundedBoxPath(sb.w, sb.h, sb.r)}{\\p0}`
         );
       }
       lines.push(
-        `Dialogue: 2,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy})\\p1\\bord1\\1c&H${subCardBGR}&\\1a&H28&\\3c&H${borderBGR}&\\3a&H80&\\fad(140,120)}${buildRoundedBoxPath(sb.w, sb.h, sb.r)}{\\p0}`
+        `Dialogue: 2,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy})\\p1\\bord1\\1c&H${subCardBGR}&\\1a&H28&\\3c&H${borderBGR}&\\3a&H80&\\fad(30,45)}${buildRoundedBoxPath(sb.w, sb.h, sb.r)}{\\p0}`
       );
       lines.push(
-        `Dialogue: 3,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${sb.x},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx10\\t(0,480,\\fscx100)\\fad(80,120)}${buildRoundedBoxPath(fillW, sb.h, sb.r)}{\\p0}`
+        `Dialogue: 3,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${sb.x},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx10\\t(0,85,\\fscx100)\\fad(30,45)}${buildRoundedBoxPath(fillW, sb.h, sb.r)}{\\p0}`
       );
       if (is3dLayout) {
         const bevelH = Math.max(3, Math.round(sb.h * 0.28));
         const bevelY = Math.round(trackCy - sb.h * 0.26);
         lines.push(
-          `Dialogue: 3,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${sb.x},${bevelY})\\p1\\bord0\\1c&H${accentLightBGR}&\\1a&H65&\\fscx10\\t(0,480,\\fscx100)\\fad(80,120)}${buildRoundedBoxPath(fillW, bevelH, Math.max(1, Math.round(sb.r / 2)))}{\\p0}`
+          `Dialogue: 3,${sbStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${sb.x},${bevelY})\\p1\\bord0\\1c&H${accentLightBGR}&\\1a&H65&\\fscx10\\t(0,85,\\fscx100)\\fad(30,45)}${buildRoundedBoxPath(fillW, bevelH, Math.max(1, Math.round(sb.r / 2)))}{\\p0}`
         );
       }
     }
@@ -732,58 +848,60 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     // Layer 3c: Donut Gauge Radial Ring Chart
     if (layout.donutGauge) {
       const dg = layout.donutGauge;
-      const dgReveal = Math.max(startSec, Math.min(endSec - 0.2, dg.revealAtSec));
+      const dgReveal = Math.max(startSec, Math.min(endSec - 0.08, dg.revealAtSec - 0.03));
       const dgStartAss = formatAssTime(dgReveal);
       const ringTrack = buildDonutArcAssPath(dg.outerR, dg.innerR, 100);
       const ringFill = buildDonutArcAssPath(dg.outerR, dg.innerR, dg.percent);
 
       if (is3dLayout) {
         lines.push(
-          `Dialogue: 2,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx + 3},${dg.cy + 7})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(140,110)}${ringTrack}{\\p0}`
+          `Dialogue: 2,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx + 3},${dg.cy + 7})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(30,45)}${ringTrack}{\\p0}`
         );
         lines.push(
-          `Dialogue: 2,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx + 3},${dg.cy + 7})\\p1\\bord0\\1c&H${accentDepthBGR}&\\1a&H12&\\fscx60\\fscy60\\t(0,360,\\fscx100\\fscy100)\\fad(120,100)}${ringFill}{\\p0}`
+          `Dialogue: 2,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx + 3},${dg.cy + 7})\\p1\\bord0\\1c&H${accentDepthBGR}&\\1a&H12&\\fscx75\\fscy75\\t(0,85,\\fscx100\\fscy100)\\fad(30,45)}${ringFill}{\\p0}`
         );
       }
       lines.push(
-        `Dialogue: 2,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx},${dg.cy})\\p1\\bord0\\1c&H${subCardBGR}&\\1a&H40&\\fad(140,110)}${ringTrack}{\\p0}`
+        `Dialogue: 2,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx},${dg.cy})\\p1\\bord0\\1c&H${subCardBGR}&\\1a&H40&\\fad(30,45)}${ringTrack}{\\p0}`
       );
       lines.push(
-        `Dialogue: 3,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx},${dg.cy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx60\\fscy60\\t(0,360,\\fscx100\\fscy100)\\fad(120,100)}${ringFill}{\\p0}`
+        `Dialogue: 3,${dgStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${dg.cx},${dg.cy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx75\\fscy75\\t(0,85,\\fscx100\\fscy100)\\fad(30,45)}${ringFill}{\\p0}`
       );
       const pctZoom = director.autoKineticZoom
-        ? `\\fscx200\\fscy200\\fad(90,90)\\t(0,220,\\fscx92\\fscy92)\\t(220,350,\\fscx106\\fscy106)\\t(350,460,\\fscx100\\fscy100)`
-        : `\\fad(120,100)`;
+        ? `\\fscx130\\fscy130\\fad(30,45)\\t(0,35,\\fscx95\\fscy95)\\t(35,65,\\fscx100\\fscy100)`
+        : `\\fad(30,45)`;
       lines.push(
         `Dialogue: 4,${dgStartAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${dg.percentPos.x},${dg.percentPos.y})\\fn${sceneEnFont}\\fs${dg.percentPos.fontSize}\\1c&H${importantBGR}&${safeOutlinePrefix}${pctZoom}}${dg.percent}%`
       );
 
-      const lblFit =
-        dg.labelPos.fittedText ??
-        fitExplainerText(dg.labelText, dg.labelPos.maxW, dg.labelPos.fontSize, 1).text;
-      const lblFmt = formatAssMultilineExplainerText(
-        lblFit,
-        sceneFont,
-        sceneEnFont,
-        dg.labelPos.fontSize,
-        titleBGR,
-        importantBGR,
-        scene.importantWords
-      );
-      lines.push(
-        `Dialogue: 4,${dgStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an5\\pos(${dg.labelPos.x},${dg.labelPos.y})\\fn${sceneFont}\\fs${dg.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(160,110)}${lblFmt.assText}`
-      );
+      if (dg.labelText && dg.labelText.trim()) {
+        const lblFit =
+          dg.labelPos.fittedText ??
+          fitExplainerText(dg.labelText, dg.labelPos.maxW, dg.labelPos.fontSize, 1).text;
+        const lblFmt = formatAssMultilineExplainerText(
+          lblFit,
+          sceneFont,
+          sceneEnFont,
+          dg.labelPos.fontSize,
+          titleBGR,
+          importantBGR,
+          scene.importantWords
+        );
+        lines.push(
+          `Dialogue: 4,${dgStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an5\\pos(${dg.labelPos.x},${dg.labelPos.y})\\fn${sceneFont}\\fs${dg.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(30,45)}${lblFmt.assText}`
+        );
+      }
     }
 
     // Layer 2b: Quote Card Decorative Giant Quotation Marks
     if (layout.quoteMeta) {
       const qm = layout.quoteMeta;
       lines.push(
-        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${qm.openQuote.x},${qm.openQuote.y})\\fn${sceneEnFont}\\fs${qm.openQuote.sizePx}\\1c&H${accentBGR}&\\1a&H50&\\fad(120,90)}“`
+        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${qm.openQuote.x},${qm.openQuote.y})\\fn${sceneEnFont}\\fs${qm.openQuote.sizePx}\\1c&H${accentBGR}&\\1a&H50&\\fad(30,45)}“`
       );
       if (qm.closeQuote) {
         lines.push(
-          `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${qm.closeQuote.x},${qm.closeQuote.y})\\fn${sceneEnFont}\\fs${qm.closeQuote.sizePx}\\1c&H${accentBGR}&\\1a&H50&\\fad(120,90)}”`
+          `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${qm.closeQuote.x},${qm.closeQuote.y})\\fn${sceneEnFont}\\fs${qm.closeQuote.sizePx}\\1c&H${accentBGR}&\\1a&H50&\\fad(30,45)}”`
         );
       }
     }
@@ -794,18 +912,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       const trackH = Math.max(8, st.trackY2 - st.trackY1);
       const trackCy = Math.round(st.trackY1 + trackH / 2);
       lines.push(
-        `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${st.trackX},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H70&\\fscy10\\t(0,350,\\fscy100)\\fad(120,100)}${buildRectPath(st.thickness, trackH)}{\\p0}`
+        `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${st.trackX},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H70&\\fscy10\\t(0,65,\\fscy100)\\fad(30,45)}${buildRectPath(st.thickness, trackH)}{\\p0}`
       );
       for (const step of st.steps) {
         const d = step.radius * 2;
         const stepSlot = layout.slots[step.slotIndex];
-        const stepRev = stepSlot ? Math.max(startSec, Math.min(endSec - 0.1, stepSlot.revealAtSec)) : startSec;
+        const stepRev = stepSlot ? Math.max(startSec, Math.min(endSec - 0.08, stepSlot.revealAtSec - 0.03)) : startSec;
         const stepAss = formatAssTime(stepRev);
         lines.push(
-          `Dialogue: 3,${stepAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${step.cx},${step.cy})\\p1\\bord2\\1c&H${subCardBGR}&\\1a&H10&\\3c&H${accentBGR}&\\3a&H20&\\fscx50\\fscy50\\t(0,200,\\fscx100\\fscy100)\\fad(80,90)}${buildRoundedBoxPath(d, d, step.radius)}{\\p0}`
+          `Dialogue: 3,${stepAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${step.cx},${step.cy})\\p1\\bord2\\1c&H${subCardBGR}&\\1a&H10&\\3c&H${accentBGR}&\\3a&H20&\\fscx50\\fscy50\\t(0,60,\\fscx100\\fscy100)\\fad(30,45)}${buildRoundedBoxPath(d, d, step.radius)}{\\p0}`
         );
         lines.push(
-          `Dialogue: 4,${stepAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${step.cx},${step.cy})\\fn${sceneEnFont}\\fs${Math.round(step.radius * 1.05)}\\b1\\1c&H${importantBGR}&\\fad(80,90)}${step.stepNumber}`
+          `Dialogue: 4,${stepAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${step.cx},${step.cy})\\fn${sceneEnFont}\\fs${Math.round(step.radius * 1.05)}\\b1\\1c&H${importantBGR}&\\fad(30,45)}${step.stepNumber}`
         );
       }
     }
@@ -816,17 +934,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       for (const br of mm.branches) {
         const ln = buildCenteredLinePath(br.x1, br.y1, br.x2, br.y2, 3);
         lines.push(
-          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${ln.cx},${ln.cy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H65&\\fad(160,100)}${ln.path}{\\p0}`
+          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${ln.cx},${ln.cy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H65&\\fad(30,45)}${ln.path}{\\p0}`
         );
       }
       const cR = clamp(Math.round(mm.centerH * 0.28), 12, 28);
       lines.push(
-        `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${mm.centerX},${mm.centerY})\\p1\\bord2\\1c&H${subCardBGR}&\\1a&H10&\\3c&H${accentBGR}&\\3a&H15&\\fad(120,100)}${buildRoundedBoxPath(mm.centerW, mm.centerH, cR)}{\\p0}`
+        `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${mm.centerX},${mm.centerY})\\p1\\bord2\\1c&H${subCardBGR}&\\1a&H10&\\3c&H${accentBGR}&\\3a&H15&\\fad(30,45)}${buildRoundedBoxPath(mm.centerW, mm.centerH, cR)}{\\p0}`
       );
       const ctFit = mm.centerTitleSpec.fittedText ?? fitExplainerText(scene.title, mm.centerTitleSpec.maxW, mm.centerTitleSpec.fontSize, 2).text;
       const ctFmt = formatAssMultilineExplainerText(ctFit, sceneFont, sceneEnFont, mm.centerTitleSpec.fontSize, titleBGR, importantBGR, scene.importantWords, false);
       lines.push(
-        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${mm.centerX},${mm.centerY})\\fn${sceneFont}\\fs${mm.centerTitleSpec.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(120,100)}${ctFmt.assText}`
+        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${mm.centerX},${mm.centerY})\\fn${sceneFont}\\fs${mm.centerTitleSpec.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(30,45)}${ctFmt.assText}`
       );
     }
 
@@ -835,17 +953,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       const pm = layout.pyramidMeta;
       for (const t of pm.tiers) {
         const slotItem = layout.slots[t.slotIndex];
-        const tRev = slotItem ? Math.max(startSec, Math.min(endSec - 0.1, slotItem.revealAtSec)) : startSec;
+        const tRev = slotItem ? Math.max(startSec, Math.min(endSec - 0.08, slotItem.revealAtSec - 0.03)) : startSec;
         const tAss = formatAssTime(tRev);
-        const bW = 34;
-        const bH = 22;
-        const bCx = t.x + 24;
-        const bCy = Math.round(t.y + t.h / 2);
+        const bW = 30;
+        const bH = 18;
+        const bCx = t.x + 19;
+        const bCy = t.y + 13;
         lines.push(
-          `Dialogue: 4,${tAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\p1\\bord1\\1c&H${accentBGR}&\\1a&H20&\\3c&H${accentBGR}&\\3a&H60&\\fad(100,90)}${buildRoundedBoxPath(bW, bH, 6)}{\\p0}`
+          `Dialogue: 4,${tAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\p1\\bord1\\1c&H${accentBGR}&\\1a&H20&\\3c&H${accentBGR}&\\3a&H60&\\fad(30,45)}${buildRoundedBoxPath(bW, bH, 6)}{\\p0}`
         );
         lines.push(
-          `Dialogue: 4,${tAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\fn${sceneEnFont}\\fs13\\b1\\1c&H${importantBGR}&\\fad(100,90)}L${t.levelNum}`
+          `Dialogue: 4,${tAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\fn${sceneEnFont}\\fs12\\b1\\1c&H${importantBGR}&\\fad(30,45)}L${t.levelNum}`
         );
       }
     }
@@ -855,11 +973,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       const cm = layout.cycleMeta;
       const orbitD = cm.radius * 2;
       lines.push(
-        `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${cm.centerX},${cm.centerY})\\p1\\bord2\\1c&H000000&\\1a&HFF&\\3c&H${accentBGR}&\\3a&H75&\\fad(140,100)}${buildRoundedBoxPath(orbitD, orbitD, cm.radius)}{\\p0}`
+        `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${cm.centerX},${cm.centerY})\\p1\\bord2\\1c&H000000&\\1a&HFF&\\3c&H${accentBGR}&\\3a&H75&\\fad(30,45)}${buildRoundedBoxPath(orbitD, orbitD, cm.radius)}{\\p0}`
       );
       for (const arr of cm.arrows) {
         lines.push(
-          `Dialogue: 3,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${arr.arrowCx},${arr.arrowCy})\\fn${sceneEnFont}\\fs20\\frz${arr.angleDeg}\\1c&H${importantBGR}&\\fad(120,90)}➔`
+          `Dialogue: 3,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${arr.arrowCx},${arr.arrowCy})\\fn${sceneEnFont}\\fs20\\frz${arr.angleDeg}\\1c&H${importantBGR}&\\fad(30,45)}➔`
         );
       }
     }
@@ -869,18 +987,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       const fm = layout.funnelMeta;
       for (const st of fm.stages) {
         const slotItem = layout.slots[st.slotIndex];
-        const fRev = slotItem ? Math.max(startSec, Math.min(endSec - 0.1, slotItem.revealAtSec)) : startSec;
+        const fRev = slotItem ? Math.max(startSec, Math.min(endSec - 0.08, slotItem.revealAtSec - 0.03)) : startSec;
         const fAss = formatAssTime(fRev);
-        const bW = 32;
-        const bH = 20;
-        const bCx = st.x + 22;
-        const bCy = Math.round(st.y + st.h / 2);
+        const bW = 30;
+        const bH = 18;
+        const bCx = st.x + 19;
+        const bCy = st.y + 13;
         const stNumStr = String(st.stageIndex + 1).padStart(2, '0');
         lines.push(
-          `Dialogue: 4,${fAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\p1\\bord1\\1c&H${accentBGR}&\\1a&H20&\\3c&H${accentBGR}&\\3a&H60&\\fad(100,90)}${buildRoundedBoxPath(bW, bH, 5)}{\\p0}`
+          `Dialogue: 4,${fAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\p1\\bord1\\1c&H${accentBGR}&\\1a&H20&\\3c&H${accentBGR}&\\3a&H60&\\fad(30,45)}${buildRoundedBoxPath(bW, bH, 5)}{\\p0}`
         );
         lines.push(
-          `Dialogue: 4,${fAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\fn${sceneEnFont}\\fs12\\b1\\1c&H${importantBGR}&\\fad(100,90)}${stNumStr}`
+          `Dialogue: 4,${fAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${bCx},${bCy})\\fn${sceneEnFont}\\fs12\\b1\\1c&H${importantBGR}&\\fad(30,45)}${stNumStr}`
         );
       }
     }
@@ -893,75 +1011,77 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       if (vm.dividerX !== undefined) {
         const divH = Math.round(boxRect.h * 0.76);
         lines.push(
-          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.dividerX},${vm.vsBadgeCy})\\p1\\bord0\\1c&HFFFFFF&\\1a&HD0&\\fad(140,100)}${buildRectPath(2, divH)}{\\p0}`
+          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.dividerX},${vm.vsBadgeCy})\\p1\\bord0\\1c&HFFFFFF&\\1a&HD0&\\fad(30,45)}${buildRectPath(2, divH)}{\\p0}`
         );
       } else if (vm.dividerY !== undefined) {
         const divW = Math.round(boxRect.w * 0.76);
         lines.push(
-          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.dividerY})\\p1\\bord0\\1c&HFFFFFF&\\1a&HD0&\\fad(140,100)}${buildRectPath(divW, 2)}{\\p0}`
+          `Dialogue: 2,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.dividerY})\\p1\\bord0\\1c&HFFFFFF&\\1a&HD0&\\fad(30,45)}${buildRectPath(divW, 2)}{\\p0}`
         );
       }
       if (is3dLayout) {
         lines.push(
-          `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx + 3},${vm.vsBadgeCy + 5})\\p1\\bord0\\1c&H${accentDepthBGR}&\\1a&H20&\\fad(100,90)}${buildRoundedBoxPath(vsD, vsD, vsR)}{\\p0}`
+          `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx + 3},${vm.vsBadgeCy + 5})\\p1\\bord0\\1c&H${accentDepthBGR}&\\1a&H20&\\fad(30,45)}${buildRoundedBoxPath(vsD, vsD, vsR)}{\\p0}`
         );
       }
       lines.push(
-        `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.vsBadgeCy})\\p1\\bord3\\1c&H${subCardBGR}&\\1a&H08&\\3c&H${importantBGR}&\\3a&H10&\\fscx40\\fscy40\\t(0,250,\\fscx100\\fscy100)\\fad(80,90)}${buildRoundedBoxPath(vsD, vsD, vsR)}{\\p0}`
+        `Dialogue: 3,${startAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.vsBadgeCy})\\p1\\bord3\\1c&H${subCardBGR}&\\1a&H08&\\3c&H${importantBGR}&\\3a&H10&\\fscx40\\fscy40\\t(0,65,\\fscx100\\fscy100)\\fad(30,45)}${buildRoundedBoxPath(vsD, vsD, vsR)}{\\p0}`
       );
       lines.push(
-        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.vsBadgeCy})\\fn${sceneEnFont}\\fs${Math.round(vsR * 0.95)}\\b1\\1c&HFFFFFF&\\fad(90,90)}VS`
+        `Dialogue: 4,${startAss},${endAss},ExplainerTitle,,0,0,0,,{\\an5\\pos(${vm.vsBadgeCx},${vm.vsBadgeCy})\\fn${sceneEnFont}\\fs${Math.round(vsR * 0.95)}\\b1\\1c&HFFFFFF&\\fad(30,45)}VS`
       );
     }
 
     // Layer 2i: Progress Meter Animated Growth Bar
     if (layout.progressMeter) {
       const pm = layout.progressMeter;
-      const pmReveal = Math.max(startSec, Math.min(endSec - 0.2, pm.revealAtSec));
+      const pmReveal = Math.max(startSec, Math.min(endSec - 0.08, pm.revealAtSec - 0.03));
       const pmStartAss = formatAssTime(pmReveal);
       const trackCx = Math.round(pm.x + pm.w / 2);
       const trackCy = Math.round(pm.y + pm.h / 2);
       const fillW = Math.max(pm.h, Math.round(pm.w * (pm.percent / 100)));
 
-      const statFitText =
-        pm.labelPos.fittedText ??
-        fitExplainerText(pm.labelText, pm.labelPos.maxW, pm.labelPos.fontSize, 1).text;
-      const statFmt = formatAssMultilineExplainerText(
-        statFitText,
-        sceneFont,
-        sceneEnFont,
-        pm.labelPos.fontSize,
-        titleBGR,
-        importantBGR,
-        scene.importantWords
-      );
-      lines.push(
-        `Dialogue: 4,${pmStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an4\\pos(${pm.labelPos.x},${pm.labelPos.y})\\fn${sceneFont}\\fs${pm.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(160,120)}${statFmt.assText}`
-      );
+      if (pm.labelText && pm.labelText.trim()) {
+        const statFitText =
+          pm.labelPos.fittedText ??
+          fitExplainerText(pm.labelText, pm.labelPos.maxW, pm.labelPos.fontSize, 1).text;
+        const statFmt = formatAssMultilineExplainerText(
+          statFitText,
+          sceneFont,
+          sceneEnFont,
+          pm.labelPos.fontSize,
+          titleBGR,
+          importantBGR,
+          scene.importantWords
+        );
+        lines.push(
+          `Dialogue: 4,${pmStartAss},${endAss},ExplainerBody,,0,0,0,,{\\an4\\pos(${pm.labelPos.x},${pm.labelPos.y})\\fn${sceneFont}\\fs${pm.labelPos.fontSize}\\1c&H${titleBGR}&${safeOutlinePrefix}\\fad(30,45)}${statFmt.assText}`
+        );
+      }
       const pctZoom = director.autoKineticZoom
-        ? `\\fscx210\\fscy210\\fad(100,100)\\t(0,220,\\fscx92\\fscy92)\\t(220,360,\\fscx108\\fscy108)\\t(360,480,\\fscx100\\fscy100)`
-        : `\\fad(120,100)`;
+        ? `\\fscx130\\fscy130\\fad(30,45)\\t(0,35,\\fscx95\\fscy95)\\t(35,65,\\fscx100\\fscy100)`
+        : `\\fad(30,45)`;
       lines.push(
         `Dialogue: 4,${pmStartAss},${endAss},ExplainerTitle,,0,0,0,,{\\an6\\pos(${pm.percentPos.x},${pm.percentPos.y})\\fn${sceneEnFont}\\fs${pm.percentPos.fontSize}\\1c&H${importantBGR}&${safeOutlinePrefix}${pctZoom}}${pm.percent}%`
       );
 
       if (is3dLayout) {
         lines.push(
-          `Dialogue: 1,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy + 5})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(140,120)}${buildRoundedBoxPath(pm.w, pm.h, pm.r)}{\\p0}`
+          `Dialogue: 1,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy + 5})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H28&\\fad(30,45)}${buildRoundedBoxPath(pm.w, pm.h, pm.r)}{\\p0}`
         );
       }
       lines.push(
-        `Dialogue: 2,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy})\\p1\\bord1\\1c&H${subCardBGR}&\\1a&H28&\\3c&H${borderBGR}&\\3a&H80&\\fad(140,120)}${buildRoundedBoxPath(pm.w, pm.h, pm.r)}{\\p0}`
+        `Dialogue: 2,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${trackCx},${trackCy})\\p1\\bord1\\1c&H${subCardBGR}&\\1a&H28&\\3c&H${borderBGR}&\\3a&H80&\\fad(30,45)}${buildRoundedBoxPath(pm.w, pm.h, pm.r)}{\\p0}`
       );
       lines.push(
-        `Dialogue: 3,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${pm.x},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx10\\t(0,480,\\fscx100)\\fad(80,120)}${buildRoundedBoxPath(fillW, pm.h, pm.r)}{\\p0}`
+        `Dialogue: 3,${pmStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an4\\pos(${pm.x},${trackCy})\\p1\\bord0\\1c&H${accentBGR}&\\1a&H08&\\fscx10\\t(0,85,\\fscx100)\\fad(30,45)}${buildRoundedBoxPath(fillW, pm.h, pm.r)}{\\p0}`
       );
     }
 
     // Layer 4: Visual Slot Cards & Labels
     for (let i = 0; i < layout.slots.length; i++) {
       const slotItem = layout.slots[i];
-      const reveal = Math.max(startSec, Math.min(endSec - 0.12, slotItem.revealAtSec - 0.06));
+      const reveal = Math.max(startSec, Math.min(endSec - 0.08, slotItem.revealAtSec - 0.03));
       const slotStartAss = formatAssTime(reveal);
       const slotFont = slotItem.slot.fontFamily || sceneFont;
       const slotEnFont = slotItem.slot.englishFontFamily || sceneEnFont;
@@ -972,7 +1092,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
       const isShowcaseScene = scene.template === 'image_showcase';
       const shouldDrawLabel =
-        !(scene.template === 'headline' && i === 0) &&
+        !(
+          scene.template === 'headline' &&
+          i === 0 &&
+          (slotItem.slot.label || '').trim() === (scene.title || '').trim()
+        ) &&
         !(
           isShowcaseScene &&
           i === 0 &&
@@ -1030,75 +1154,68 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         const cardBorderWidth = isDuelBattle ? '1.8' : '1.2';
         const cardBorderAlpha = (isPunchSlot || isDuelBattle) && !layout.isBeforeAfter ? '50' : '85';
 
-        const cardScaleAnim =
-          slotEnter === 'split_unfold'
-            ? `\\fscx45\\t(0,150,\\fscx100)`
-            : slotEnter === 'elastic_bounce'
-            ? `\\fscx88\\fscy88\\t(0,140,\\fscx100\\fscy100)`
-            : '';
+        const depthCardAnim = buildAssCardTransform(
+          scx + 4,
+          scy + 5,
+          { x: cr.x + 4, y: cr.y + 5, w: cr.w, h: cr.h },
+          slotEnter,
+          isPunchSlot,
+          director.autoKineticZoom
+        );
+        const mainCardAnim = buildAssCardTransform(
+          scx,
+          scy,
+          cr,
+          slotEnter,
+          isPunchSlot,
+          director.autoKineticZoom
+        );
 
         if (is3dLayout) {
           const slotDepthBGR = layout.isBeforeAfter
             ? hexToAssColor(i === 0 ? '#881337' : '#115e59')
             : cardDepthBGR;
           lines.push(
-            `Dialogue: 1,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${scx + 4},${scy + 5})\\p1\\bord0\\1c&H${slotDepthBGR}&\\1a&H38&\\fad(35,90)${cardScaleAnim}}${buildRoundedBoxPath(cr.w, cr.h, cr.r)}{\\p0}`
+            `Dialogue: 1,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5${depthCardAnim}\\p1\\bord0\\1c&H${slotDepthBGR}&\\1a&H38&}${buildRoundedBoxPath(cr.w, cr.h, cr.r)}{\\p0}`
           );
         }
         lines.push(
-          `Dialogue: 2,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${scx},${scy})\\p1\\bord${cardBorderWidth}\\1c&H${cardFillBGR}&\\1a&H${subAlpha}&\\3c&H${cardBorderBGR}&\\3a&H${cardBorderAlpha}&\\fad(35,90)${cardScaleAnim}}${buildRoundedBoxPath(cr.w, cr.h, cr.r)}{\\p0}`
+          `Dialogue: 2,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5${mainCardAnim}\\p1\\bord${cardBorderWidth}\\1c&H${cardFillBGR}&\\1a&H${subAlpha}&\\3c&H${cardBorderBGR}&\\3a&H${cardBorderAlpha}&}${buildRoundedBoxPath(cr.w, cr.h, cr.r)}{\\p0}`
         );
-
-        // Editorial left accent bar inside horizontal/tall cards
-        if (!layout.isBeforeAfter && !isShowcaseScene && (cr.w >= cr.h * 1.15 || cr.h >= 84)) {
-          const stripH = Math.max(20, Math.round(cr.h * 0.48));
-          const stripCx = Math.round(cr.x + 10);
-          const stripCy = scy;
-          const stripBGR = isPunchSlot ? accentBGR : hexToAssColor('#ffffff');
-          const stripAlpha = isPunchSlot ? '20' : '95';
-          lines.push(
-            `Dialogue: 2,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${stripCx},${stripCy})\\p1\\bord0\\1c&H${stripBGR}&\\1a&H${stripAlpha}&\\fad(35,90)}${buildRoundedBoxPath(4, stripH, 2)}{\\p0}`
-          );
-        }
       }
 
-      // Template Media Placeholder / Showcase Border (kept until custom photo uploaded, or framing large photo)
-      if (mf && (mf.isLarge || mf.isPlaceholder)) {
+      // Template Media Placeholder / Large Hero Showcase Border
+      if (mf && (mf.isPlaceholder || (isShowcaseScene && i === 0 && mf.isLarge))) {
         const mfCx = Math.round(mf.x + mf.w / 2);
         const mfCy = Math.round(mf.y + mf.h / 2);
         const mfBord = mf.isPlaceholder ? (mf.isLarge ? '3.2' : '2.4') : mf.isLarge ? '2.8' : '1.5';
         const mfFillAlpha = mf.isPlaceholder ? 'EC' : mf.isLarge ? (isTransparent ? 'FF' : '58') : 'FF';
         const mfFillColor = mf.isPlaceholder ? accentBGR : cardBgBGR;
         const mfBordAlpha = mf.isPlaceholder ? '24' : mf.isLarge ? '30' : '55';
+        const mfAnim = buildAssCardTransform(
+          mfCx,
+          mfCy,
+          mf,
+          slotEnter,
+          isPunchSlot,
+          director.autoKineticZoom
+        );
         if (is3dLayout) {
           const mfDepthBGR = hasCustomImg && mf.isLarge ? accentDepthBGR : cardDepthBGR;
+          const mfDepthAnim = buildAssCardTransform(
+            mfCx + 5,
+            mfCy + 6,
+            { x: mf.x + 5, y: mf.y + 6, w: mf.w, h: mf.h },
+            slotEnter,
+            isPunchSlot,
+            director.autoKineticZoom
+          );
           lines.push(
-            `Dialogue: 1,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${mfCx + 5},${mfCy + 6})\\p1\\bord0\\1c&H${mfDepthBGR}&\\1a&H34&\\fad(35,90)}${buildRoundedBoxPath(mf.w, mf.h, mf.r)}{\\p0}`
+            `Dialogue: 1,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5${mfDepthAnim}\\p1\\bord0\\1c&H${mfDepthBGR}&\\1a&H34&}${buildRoundedBoxPath(mf.w, mf.h, mf.r)}{\\p0}`
           );
         }
         lines.push(
-          `Dialogue: 2,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${mfCx},${mfCy})\\p1\\bord${mfBord}\\1c&H${mfFillColor}&\\1a&H${mfFillAlpha}&\\3c&H${accentBGR}&\\3a&H${mfBordAlpha}&\\fad(35,90)}${buildRoundedBoxPath(mf.w, mf.h, mf.r)}{\\p0}`
-        );
-      }
-
-      // Subtle circular icon halo backdrop behind standard built-in slot icons (only when NOT floating clear)
-      if (!isTransparent && !mf && !hasCustomImg && !isShowcaseScene) {
-        const haloSz = Math.round(slotItem.iconPos.sizePx + 20);
-        const haloFillHex = blendHexColors(
-          palette.cardBg,
-          palette.accentColor,
-          isPunchSlot ? 0.16 : 0.06
-        );
-        const haloFillBGR = hexToAssColor(haloFillHex);
-        const haloAlpha = 'DE';
-        const haloRingAlpha = isPunchSlot ? '55' : '90';
-        if (is3dLayout) {
-          lines.push(
-            `Dialogue: 1,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${slotItem.iconPos.cx + 2},${slotItem.iconPos.cy + 3})\\p1\\bord0\\1c&H${cardDepthBGR}&\\1a&H40&\\fad(35,90)}${buildRoundedBoxPath(haloSz, haloSz, Math.round(haloSz / 2))}{\\p0}`
-          );
-        }
-        lines.push(
-          `Dialogue: 2,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5\\pos(${slotItem.iconPos.cx},${slotItem.iconPos.cy})\\p1\\bord1.2\\1c&H${haloFillBGR}&\\1a&H${haloAlpha}&\\3c&H${accentBGR}&\\3a&H${haloRingAlpha}&\\fad(35,90)}${buildRoundedBoxPath(haloSz, haloSz, Math.round(haloSz / 2))}{\\p0}`
+          `Dialogue: 2,${slotStartAss},${endAss},ExplainerShape,,0,0,0,,{\\an5${mfAnim}\\p1\\bord${mfBord}\\1c&H${mfFillColor}&\\1a&H${mfFillAlpha}&\\3c&H${accentBGR}&\\3a&H${mfBordAlpha}&}${buildRoundedBoxPath(mf.w, mf.h, mf.r)}{\\p0}`
         );
       }
 
@@ -1152,7 +1269,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           slotItem.slot.importantWords
         );
         lines.push(
-          `Dialogue: 4,${slotStartAss},${endAss},ExplainerSub,,0,0,0,,{\\an${alignNum}\\pos(${sp.x},${sp.y})\\fn${slotFont}\\fs${sp.fontSize}\\1c&H${subTextBGR}&\\fad(40,90)}${subFmt.assText}`
+          `Dialogue: 4,${slotStartAss},${endAss},ExplainerSub,,0,0,0,,{\\an${alignNum}\\pos(${sp.x},${sp.y})\\fn${slotFont}\\fs${sp.fontSize}\\1c&H${subTextBGR}&${safeOutlinePrefix}\\fad(30,45)}${subFmt.assText}`
         );
       }
     }
@@ -1168,6 +1285,7 @@ export interface PreparedExplainerIconOverlay {
   sizePx: number;
   widthPx?: number;
   heightPx?: number;
+  coverFill?: boolean;
   start: number;
   end: number;
   priority: number; // higher = kept first when capping
@@ -1184,7 +1302,8 @@ export async function collectMotionExplainerIconOverlays(
   renderId: string,
   directorConfig?: Partial<MotionExplainerAutoDirectorConfig> | null,
   useGreenScreen?: boolean,
-  behindPresenter?: boolean
+  behindPresenter?: boolean,
+  skipStructuredSceneIds?: Set<string>
 ): Promise<PreparedExplainerIconOverlay[]> {
   const director = resolveExplainerDirectorConfig(directorConfig, useGreenScreen);
   const aspectRatio = inferAspectRatioFromDimensions(videoWidth, videoHeight);
@@ -1203,41 +1322,75 @@ export async function collectMotionExplainerIconOverlays(
   const resolveIconFile = async (
     iconId: string,
     customDataUrl: string | undefined,
-    tagKey: string
+    tagKey: string,
+    targetRect?: { wPx: number; hPx: number; rPx: number }
   ): Promise<string | null> => {
     if (typeof customDataUrl === 'string' && customDataUrl.startsWith('data:image/')) {
-      const existing = customCache.get(customDataUrl);
+      const boxW = targetRect ? Math.max(24, Math.round(targetRect.wPx / 2) * 2) : 800;
+      const boxH = targetRect ? Math.max(24, Math.round(targetRect.hPx / 2) * 2) : 800;
+      const boxR = targetRect
+        ? clamp(targetRect.rPx, 4, Math.max(4, Math.floor(Math.min(boxW, boxH) / 2) - 1))
+        : 16;
+      const cacheKey = `${customDataUrl}::${boxW}x${boxH}_r${boxR}`;
+      const existing = customCache.get(cacheKey);
       if (existing) return existing;
       const m = customDataUrl.match(/^data:image\/(png|webp|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i);
       if (m) {
         const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
         const rawPath = path.join(os.tmpdir(), `exp_raw_${renderId}_${tagKey}.${ext}`);
+        const maskPath = path.join(os.tmpdir(), `exp_mask_${renderId}_${tagKey}.pgm`);
         const cleanPng = path.join(os.tmpdir(), `exp_png_${renderId}_${tagKey}.png`);
         try {
           fs.writeFileSync(rawPath, Buffer.from(m[2].replace(/\s+/g, ''), 'base64'));
           tempPaths.push(rawPath);
-          await execFileAsync(
-            'ffmpeg',
-            [
-              '-y',
-              '-nostats',
-              '-loglevel',
-              'error',
-              '-i',
-              rawPath,
-              '-frames:v',
-              '1',
-              '-vf',
-              'scale=800:800:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba',
-              '-c:v',
-              'png',
-              cleanPng,
-            ],
-            { timeout: 12000, maxBuffer: 8 * 1024 * 1024 }
-          );
+          if (targetRect) {
+            writeRoundedRectMaskPgm(maskPath, boxW, boxH, boxR);
+            tempPaths.push(maskPath);
+            await execFileAsync(
+              'ffmpeg',
+              [
+                '-y',
+                '-nostats',
+                '-loglevel',
+                'error',
+                '-i',
+                rawPath,
+                '-i',
+                maskPath,
+                '-frames:v',
+                '1',
+                '-filter_complex',
+                `[0:v]scale=${boxW}:${boxH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${boxW}:${boxH},format=rgba[img];[1:v]format=gray[msk];[img][msk]alphamerge`,
+                '-c:v',
+                'png',
+                cleanPng,
+              ],
+              { timeout: 12000, maxBuffer: 8 * 1024 * 1024 }
+            );
+          } else {
+            await execFileAsync(
+              'ffmpeg',
+              [
+                '-y',
+                '-nostats',
+                '-loglevel',
+                'error',
+                '-i',
+                rawPath,
+                '-frames:v',
+                '1',
+                '-vf',
+                'scale=800:800:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba',
+                '-c:v',
+                'png',
+                cleanPng,
+              ],
+              { timeout: 12000, maxBuffer: 8 * 1024 * 1024 }
+            );
+          }
           if (fs.existsSync(cleanPng) && fs.statSync(cleanPng).size > 0) {
             tempPaths.push(cleanPng);
-            customCache.set(customDataUrl, cleanPng);
+            customCache.set(cacheKey, cleanPng);
             return cleanPng;
           }
         } catch (err) {
@@ -1268,6 +1421,7 @@ export async function collectMotionExplainerIconOverlays(
   for (let sIdx = 0; sIdx < plan.scenes.length; sIdx++) {
     const scene = plan.scenes[sIdx];
     if (scene.sceneKind === 'kinetic_caption') continue;
+    if (skipStructuredSceneIds?.has(scene.id)) continue;
     const startSec = Math.max(0, Math.min(maxDur - 0.15, Number(scene.start) || 0));
     const endSec = Math.min(maxDur, Math.max(startSec + 0.3, Number(scene.end) || startSec + 2.5));
     const frame = resolveSceneDirectorFrame({
@@ -1302,28 +1456,41 @@ export async function collectMotionExplainerIconOverlays(
 
     for (let i = 0; i < layout.slots.length; i++) {
       const item = layout.slots[i];
-      const fp = await resolveIconFile(item.iconId, item.slot.customImageDataUrl, `s${sIdx}_${i}`);
+      const hasCustom = Boolean(item.slot.customImageDataUrl);
+      const cr = item.cardRect;
+      const wPx = hasCustom
+        ? Math.max(24, Math.round(((cr.w - 4) * scaleX) / 2) * 2)
+        : Math.max(24, Math.round((item.iconPos.sizePx * scaleUni) / 2) * 2);
+      const hPx = hasCustom
+        ? Math.max(24, Math.round(((cr.h - 4) * scaleY) / 2) * 2)
+        : wPx;
+      const rPx = hasCustom
+        ? clamp(Math.round((cr.r - 2) * scaleUni), 4, Math.max(4, Math.floor(Math.min(wPx, hPx) / 2) - 1))
+        : 0;
+      const fp = await resolveIconFile(
+        item.iconId,
+        item.slot.customImageDataUrl,
+        `s${sIdx}_${i}`,
+        hasCustom ? { wPx, hPx, rPx } : undefined
+      );
       if (!fp) continue;
-      const reveal = Math.max(startSec, Math.min(endSec - 0.12, item.revealAtSec - 0.06));
+      const reveal = Math.max(startSec, Math.min(endSec - 0.08, item.revealAtSec - 0.03));
       const sz = Math.max(24, Math.round((item.iconPos.sizePx * scaleUni) / 2) * 2);
-      const wPx = Math.max(
-        24,
-        Math.round((((item.iconPos.widthPx || item.iconPos.sizePx) * scaleX) / 2)) * 2
-      );
-      const hPx = Math.max(
-        24,
-        Math.round((((item.iconPos.heightPx || item.iconPos.sizePx) * scaleY) / 2)) * 2
-      );
       collected.push({
         filePath: fp,
-        x: Math.round(item.iconPos.cx * scaleX - wPx / 2),
-        y: Math.round(item.iconPos.cy * scaleY - hPx / 2),
+        x: hasCustom
+          ? Math.round((cr.x + 2) * scaleX)
+          : Math.round(item.iconPos.cx * scaleX - wPx / 2),
+        y: hasCustom
+          ? Math.round((cr.y + 2) * scaleY)
+          : Math.round(item.iconPos.cy * scaleY - hPx / 2),
         sizePx: sz,
         widthPx: wPx,
         heightPx: hPx,
+        coverFill: hasCustom,
         start: reveal,
         end: endSec,
-        priority: item.slot.customImageDataUrl ? 4 : 3,
+        priority: hasCustom ? 4 : 3,
         motion: item.slot.iconMotion || sceneMotion,
       });
     }
@@ -1332,7 +1499,7 @@ export async function collectMotionExplainerIconOverlays(
       const conn = layout.connectors[c];
       const fp = await resolveIconFile(conn.iconId, undefined, `c${sIdx}_${c}`);
       if (!fp) continue;
-      const reveal = Math.max(startSec, Math.min(endSec - 0.12, conn.revealAtSec - 0.06));
+      const reveal = Math.max(startSec, Math.min(endSec - 0.08, conn.revealAtSec - 0.03));
       const sz = Math.max(18, Math.round((conn.sizePx * scaleUni) / 2) * 2);
       collected.push({
         filePath: fp,

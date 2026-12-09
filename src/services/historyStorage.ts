@@ -1,9 +1,17 @@
 import { CharacterId, CHARACTERS } from '../types';
 import { generatePlayVearFileName } from '../utils/fileNameHelper';
-import { generateSrtContent } from '../utils/subtitleGenerator';
+import { generateSrtContent, generateSrtFromWordTimestamps } from '../utils/subtitleGenerator';
+
+export interface HistoryVoiceWordTimestamp {
+  id?: string;
+  word: string;
+  start: number;
+  end: number;
+}
 
 export interface HistoryVoiceItem {
   id: string;
+  title?: string;
   character: string;
   characterName: string;
   script: string;
@@ -15,9 +23,12 @@ export interface HistoryVoiceItem {
   srtContent?: string;
   srtPath?: string;
   duration?: number;
+  wordTimestamps?: HistoryVoiceWordTimestamp[];
+  hasExactSrt?: boolean;
 }
 
 export interface SaveVoiceInput {
+  title?: string;
   character: string;
   script: string;
   audioBase64: string;
@@ -25,6 +36,8 @@ export interface SaveVoiceInput {
   format?: string;
   srtContent?: string;
   duration?: number;
+  wordTimestamps?: HistoryVoiceWordTimestamp[];
+  hasExactSrt?: boolean;
 }
 
 export interface HistoryVideoItem {
@@ -171,18 +184,42 @@ function saveToLocalStorageVoices(items: HistoryVoiceItem[]): void {
   }
 }
 
+export function extractVoiceFirstLineTitle(script: string): string {
+  const words = String(script || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  if (words.length === 0) return 'Untitled Voice';
+  return words.length > 3 ? `${words.slice(0, 3).join(' ')}...` : words.join(' ');
+}
+
 export async function saveVoiceToDevice(input: SaveVoiceInput): Promise<HistoryVoiceItem> {
   const now = Date.now();
-  const estimatedDuration = input.duration && input.duration > 0
-    ? input.duration
-    : Math.max(2, Math.round(input.script.length / 13));
-  
-  const srt = input.srtContent || generateSrtContent(input.script, estimatedDuration);
+  const hasWordTimestamps = Array.isArray(input.wordTimestamps) && input.wordTimestamps.length > 0;
+  const lastTsEnd = hasWordTimestamps
+    ? Math.max(...input.wordTimestamps!.map((w) => Number(w.end) || 0))
+    : 0;
+  const estimatedDuration =
+    input.duration && input.duration > 0
+      ? input.duration
+      : lastTsEnd > 0
+      ? lastTsEnd
+      : Math.max(2, Math.round(input.script.length / 13));
+
+  const srt =
+    input.srtContent ||
+    (hasWordTimestamps
+      ? generateSrtFromWordTimestamps(input.wordTimestamps)
+      : generateSrtContent(input.script, estimatedDuration));
+  const hasExactSrt = Boolean(input.hasExactSrt ?? hasWordTimestamps);
   const voiceId = `voice_${now}_${Math.random().toString(36).substring(2, 8)}`;
   const srtPath = `playvear://srt/${voiceId}`;
+  const title = (input.title || '').trim() || extractVoiceFirstLineTitle(input.script);
 
   const newItem: HistoryVoiceItem = {
     id: voiceId,
+    title,
     character: input.character,
     characterName: getCharacterDisplayName(input.character),
     script: input.script,
@@ -194,6 +231,8 @@ export async function saveVoiceToDevice(input: SaveVoiceInput): Promise<HistoryV
     srtContent: srt,
     srtPath: srtPath,
     duration: estimatedDuration,
+    wordTimestamps: hasWordTimestamps ? input.wordTimestamps : undefined,
+    hasExactSrt,
   };
 
   try {
@@ -205,6 +244,8 @@ export async function saveVoiceToDevice(input: SaveVoiceInput): Promise<HistoryV
       srtContent: srt,
       srtPath: srtPath,
       duration: estimatedDuration,
+      wordTimestamps: hasWordTimestamps ? input.wordTimestamps : undefined,
+      hasExactSrt,
     }));
   } catch {}
 

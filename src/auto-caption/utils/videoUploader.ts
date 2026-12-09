@@ -56,47 +56,52 @@ export async function uploadVideoDirect(
     };
   }
 
-  // 2. Primary Path: Direct Browser-to-Cloudflare R2 upload (supports up to 160 MB with zero Cloud Run body bottleneck)
+  const isAudioExt = /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file.name || '') || (file.type || '').toLowerCase().startsWith('audio/');
+  const skipR2ForSmallAudio = isAudioExt && file.size > 0 && file.size <= 15 * 1024 * 1024;
+
+  // 2. Primary Path: Direct Browser-to-Cloudflare R2 upload (for video / large files; small audio goes directly to VPS)
   let uploadRes: { ok: boolean; status: number; sessionExpired?: boolean; data: DirectUploadResult } | null = null;
   let usedR2Path = false;
-  const r2Upload = await uploadFileToR2(file, file.name || 'video.mp4', 'auto-caption', (pct, text) => {
-    if (onProgress) onProgress(pct, text);
-  });
 
-  if (r2Upload.success && r2Upload.objectKey) {
-    usedR2Path = true;
-    if (onProgress) onProgress(100, 'Preparing video on server...');
-    const prepRes = await safeFetchJson<DirectUploadResult>(
-      `/api/prepare-video?filename=${encodeURIComponent(file.name || 'video.mp4')}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          r2Key: r2Upload.objectKey,
-          filename: file.name || 'video.mp4',
-          fileSizeBytes: file.size,
-        }),
-      }
-    );
-    uploadRes = {
-      ok: prepRes.ok && Boolean(prepRes.data?.success),
-      status: prepRes.status,
-      sessionExpired: prepRes.data?.errorCode === 'AC_SESSION_EXPIRED',
-      data: prepRes.data || { success: false },
-    };
-  } else if (!r2Upload.r2NotConfigured) {
-    return {
-      success: false,
-      errorCode: r2Upload.errorCode || 'AC_R2_UPLOAD_FAILED',
-      error: r2Upload.error || 'Could not upload video. Please try again.',
-    };
+  if (!skipR2ForSmallAudio) {
+    const r2Upload = await uploadFileToR2(file, file.name || 'video.mp4', 'auto-caption', (pct, text) => {
+      if (onProgress) onProgress(pct, text);
+    });
+
+    if (r2Upload.success && r2Upload.objectKey) {
+      usedR2Path = true;
+      if (onProgress) onProgress(100, 'Preparing video on server...');
+      const prepRes = await safeFetchJson<DirectUploadResult>(
+        `/api/prepare-video?filename=${encodeURIComponent(file.name || 'video.mp4')}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            r2Key: r2Upload.objectKey,
+            filename: file.name || 'video.mp4',
+            fileSizeBytes: file.size,
+          }),
+        }
+      );
+      uploadRes = {
+        ok: prepRes.ok && Boolean(prepRes.data?.success),
+        status: prepRes.status,
+        sessionExpired: prepRes.data?.errorCode === 'AC_SESSION_EXPIRED',
+        data: prepRes.data || { success: false },
+      };
+    } else if (!r2Upload.r2NotConfigured) {
+      return {
+        success: false,
+        errorCode: r2Upload.errorCode || 'AC_R2_UPLOAD_FAILED',
+        error: r2Upload.error || 'Could not upload video. Please try again.',
+      };
+    }
   }
 
   const baseQueryUrl = getApiUrl(
     `/api/prepare-video?filename=${encodeURIComponent(file.name || 'video.mp4')}`
   );
 
-  const isAudioExt = /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file.name || '');
   const fallbackMime = isAudioExt ? 'audio/mpeg' : 'video/mp4';
 
   // 3. Legacy direct upload fallback (only when R2 is not configured and file <= 30.5 MB)

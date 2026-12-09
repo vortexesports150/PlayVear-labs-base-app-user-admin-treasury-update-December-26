@@ -300,9 +300,9 @@ export function fitExplainerText(
   const clean = (rawText || '').replace(/\s+/g, ' ').trim();
   if (!clean) return { text: '', lines: [], fontSize: desiredFontSize };
 
-  let fontSize = Math.max(16, Math.round(desiredFontSize));
-  const minWidthFloor = Math.max(18, Math.round(desiredFontSize * 0.56));
-  const minHeightFloor = Math.max(15, Math.round(desiredFontSize * 0.34));
+  let fontSize = Math.max(20, Math.round(desiredFontSize));
+  const minWidthFloor = Math.max(22, Math.round(desiredFontSize * 0.62));
+  const minHeightFloor = Math.max(19, Math.round(desiredFontSize * 0.44));
   const estLineW = (str: string, fs: number) => estimateCharWidthUnits(str) * fs * 0.56;
   const clampHeight = (linesCount: number, fs: number) => {
     if (!maxH || maxH <= 0) return fs;
@@ -476,71 +476,39 @@ export function fitToStandardAiMediaSize(
 
 function applyCustomImageFitToLayout(
   layout: ComputedSceneLayout,
-  scene: MotionExplainerScene
+  _scene: MotionExplainerScene
 ): ComputedSceneLayout {
   let touched = false;
   const nextSlots = layout.slots.map((item) => {
-    const imgW = Number(item.slot.customImageWidth) || 0;
-    const imgH = Number(item.slot.customImageHeight) || 0;
-    if (!item.slot.customImageDataUrl || imgW <= 0 || imgH <= 0) {
+    if (!item.slot.customImageDataUrl) {
       return item;
     }
-
-    const isLarge = Boolean(
-      item.mediaFrame?.isLarge ||
-        item.slot.recommendedMediaSize === 'large' ||
-        scene.template === 'image_showcase'
-    );
-    const baseW = item.iconPos.widthPx || item.iconPos.sizePx;
-    const baseH = item.iconPos.heightPx || item.iconPos.sizePx;
-    const maxW = item.mediaFrame
-      ? Math.max(baseW, item.mediaFrame.w - (isLarge ? 14 : 10))
-      : baseW;
-    const maxH = item.mediaFrame
-      ? Math.max(baseH, item.mediaFrame.h - (isLarge ? 14 : 10))
-      : baseH;
-
-    const sc = Math.min(maxW / imgW, maxH / imgH);
-    const fittedW = Math.max(24, Math.floor((imgW * sc) / 2) * 2);
-    const fittedH = Math.max(24, Math.floor((imgH * sc) / 2) * 2);
+    const cardW = Math.max(48, Math.round(item.cardRect.w));
+    const cardH = Math.max(48, Math.round(item.cardRect.h));
+    const cardCx = Math.round(item.cardRect.x + cardW / 2);
+    const cardCy = Math.round(item.cardRect.y + cardH / 2);
 
     touched = true;
-    const nextMediaFrame: LayoutSlotMediaFrame | undefined = item.mediaFrame
-      ? (() => {
-          const pad = isLarge ? 14 : 10;
-          const nextW = fittedW + pad;
-          const nextH = fittedH + pad;
-          const nextX = Math.round(item.iconPos.cx - nextW / 2);
-          const nextY = Math.round(item.iconPos.cy - nextH / 2);
-          return {
-            ...item.mediaFrame,
-            x: nextX,
-            y: nextY,
-            w: nextW,
-            h: nextH,
-            r: clamp(Math.round(Math.min(nextW, nextH) * (isLarge ? 0.08 : 0.12)), 14, 42),
-          };
-        })()
-      : undefined;
-
-    const nextCardRect =
-      scene.template === 'image_showcase' && item.slotIndex === 0 && nextMediaFrame
-        ? {
-            x: nextMediaFrame.x,
-            y: nextMediaFrame.y,
-            w: nextMediaFrame.w,
-            h: nextMediaFrame.h,
-            r: nextMediaFrame.r,
-          }
-        : item.cardRect;
+    const nextMediaFrame: LayoutSlotMediaFrame = {
+      x: item.cardRect.x,
+      y: item.cardRect.y,
+      w: cardW,
+      h: cardH,
+      r: item.cardRect.r,
+      isPlaceholder: false,
+      isLarge: true,
+      hint: item.mediaFrame?.hint,
+      mediaSpec: item.mediaFrame?.mediaSpec,
+    };
 
     return {
       ...item,
-      cardRect: nextCardRect,
       iconPos: {
         ...item.iconPos,
-        widthPx: fittedW,
-        heightPx: fittedH,
+        cx: cardCx,
+        cy: cardCy,
+        widthPx: cardW,
+        heightPx: cardH,
       },
       mediaFrame: nextMediaFrame,
     };
@@ -555,7 +523,7 @@ export function computeMotionExplainerSceneLayout(
   aspectRatio?: ExplainerAspectRatio,
   options?: { ignoreCustomAspect?: boolean }
 ): ComputedSceneLayout {
-  const layout = computeBaseMotionExplainerSceneLayout(scene, boxRect, aspectRatio);
+  const layout = computeBaseMotionExplainerSceneLayout(scene, boxRect, aspectRatio, options);
   if (options?.ignoreCustomAspect) return layout;
   return applyCustomImageFitToLayout(layout, scene);
 }
@@ -563,8 +531,22 @@ export function computeMotionExplainerSceneLayout(
 function computeBaseMotionExplainerSceneLayout(
   scene: MotionExplainerScene,
   boxRect: BoxPixelRect,
-  aspectRatio?: ExplainerAspectRatio
+  aspectRatio?: ExplainerAspectRatio,
+  _options?: { ignoreCustomAspect?: boolean }
 ): ComputedSceneLayout {
+  const fitMediaForSlot = (
+    _slot: MotionExplainerSlot | undefined,
+    maxW: number,
+    maxH: number,
+    isLarge: boolean
+  ): { w: number; h: number } => {
+    const safeW = Math.max(48, Math.floor(maxW / 2) * 2);
+    const safeH = Math.max(48, Math.floor(maxH / 2) * 2);
+    if (isLarge) {
+      return { w: safeW, h: safeH };
+    }
+    return fitToStandardAiMediaSize(maxW, maxH, isLarge);
+  };
   const { x, y, w, h } = boxRect;
   const resolvedAspect: ExplainerAspectRatio =
     aspectRatio ||
@@ -714,36 +696,32 @@ function computeBaseMotionExplainerSceneLayout(
     Boolean(
       slot &&
         (slot.recommendedMediaSize === 'large' ||
-          (slot.customImageDataUrl && scene.template === 'image_showcase'))
+          Boolean(slot.customImageDataUrl))
     );
 
-  const buildStandardSlotMediaFrame = (
+  const buildFullCardMediaFrame = (
     slot: MotionExplainerSlot,
-    iconCx: number,
-    iconCy: number,
-    frameW: number,
-    frameH: number,
+    cardRect: { x: number; y: number; w: number; h: number; r: number },
     forceLarge = false
   ): LayoutSlotMediaFrame | undefined => {
     const hasCustom = Boolean(slot.customImageDataUrl);
     const wantsCustom = Boolean(slot.needsCustomPng) || slot.recommendedMediaSize === 'large' || forceLarge;
     if (!hasCustom && !wantsCustom) return undefined;
-    const isLarge = forceLarge || slot.recommendedMediaSize === 'large';
-    const r = clamp(Math.round(Math.min(frameW, frameH) * 0.12), 14, 34);
+    const isLarge = forceLarge || slot.recommendedMediaSize === 'large' || hasCustom || wantsCustom;
     const mediaSpec = buildSlotMediaSpecFromDimensions({
       scene,
       slot,
-      rawW: Math.max(48, frameW - (isLarge ? 12 : 14)),
-      rawH: Math.max(48, frameH - (isLarge ? 10 : 14)),
-      frameRadius: r,
-      isLarge,
+      rawW: Math.max(48, cardRect.w),
+      rawH: Math.max(48, cardRect.h),
+      frameRadius: cardRect.r,
+      isLarge: true,
     });
     return {
-      x: Math.round(iconCx - frameW / 2),
-      y: Math.round(iconCy - frameH / 2),
-      w: Math.round(frameW),
-      h: Math.round(frameH),
-      r,
+      x: Math.round(cardRect.x),
+      y: Math.round(cardRect.y),
+      w: Math.round(cardRect.w),
+      h: Math.round(cardRect.h),
+      r: cardRect.r,
       isPlaceholder: !hasCustom && wantsCustom,
       isLarge,
       hint: mediaSpec.specText,
@@ -753,7 +731,7 @@ function computeBaseMotionExplainerSceneLayout(
 
   const singleLargeHeroPromotion =
     slotsCount === 1 &&
-    rawSlots[0]?.recommendedMediaSize === 'large' &&
+    (rawSlots[0]?.recommendedMediaSize === 'large' || Boolean(rawSlots[0]?.customImageDataUrl)) &&
     scene.template !== 'headline' &&
     scene.template !== 'quote_card' &&
     scene.template !== 'progress_meter' &&
@@ -761,7 +739,7 @@ function computeBaseMotionExplainerSceneLayout(
     scene.template !== 'donut_gauge';
 
   // ---------------------------------------------------------------------------
-  // 1B. IMAGE SHOWCASE TEMPLATE (Large Hero Visual / Product / Photo Frame)
+  // 1B. IMAGE SHOWCASE TEMPLATE (Full-Bleed Hero Visual + Outside Caption)
   // ---------------------------------------------------------------------------
   if (scene.template === 'image_showcase' || singleLargeHeroPromotion) {
     const heroSlot = rawSlots[0] || {
@@ -779,67 +757,39 @@ function computeBaseMotionExplainerSceneLayout(
         heroSlot.label.trim() &&
         heroSlot.label.trim() !== scene.title.trim()
     );
-    const hasExtraChips = subChipSlots.length > 0 && bodyH > 320;
-    const footerChipH = hasExtraChips ? clamp(Math.round(38 * scaleUnit), 54, Math.min(118, Math.round(bodyH * 0.24))) : 0;
-    const captionH = hasLabel ? clamp(Math.round(32 * scaleUnit), 42, Math.min(92, Math.round(bodyH * 0.22))) : 0;
-    const footerGap = hasExtraChips || hasLabel ? Math.max(12, Math.round(7 * scaleUnit)) : 0;
+    const hasExtraChips = subChipSlots.length > 0;
+    const footerChipH = hasExtraChips ? clamp(Math.round(40 * scaleUnit), 54, Math.min(126, Math.round(bodyH * 0.26))) : 0;
+    const captionH = hasLabel ? clamp(Math.round(36 * scaleUnit), 46, Math.min(110, Math.round(bodyH * 0.24))) : 0;
+    const footerGap = hasExtraChips || hasLabel ? Math.max(10, Math.round(6 * scaleUnit)) : 0;
     const reservedBottomH =
       footerChipH +
       captionH +
       (hasExtraChips && hasLabel ? footerGap * 2 : footerGap);
 
-    const frameMaxH = Math.max(110, bodyH - reservedBottomH);
-    const maxMediaW = Math.max(100, Math.round(innerW * (isNarrowBox ? 0.94 : 0.90)) - 16);
-    const maxMediaH = Math.max(100, frameMaxH - 18);
-    const snappedHero = fitToStandardAiMediaSize(maxMediaW, maxMediaH, true);
-    const mediaW = snappedHero.w;
-    const mediaH = snappedHero.h;
-    const frameW = mediaW + 16;
-    const frameH = mediaH + 16;
+    const frameMaxH = Math.max(100, bodyH - reservedBottomH);
+    const frameW = Math.max(120, Math.round(innerW * (isNarrowBox ? 0.94 : 0.92)));
+    const frameH = Math.max(110, frameMaxH);
     const frameX = Math.round(innerX + (innerW - frameW) / 2);
     const frameY = bodyY + Math.max(2, Math.round((frameMaxH - frameH) * 0.4));
     const frameCx = Math.round(frameX + frameW / 2);
     const frameCy = Math.round(frameY + frameH / 2);
-    const squareFit = clamp(Math.round(Math.min(mediaW, mediaH) * 0.86), 96, 1020);
-
-    const frameRadius = clamp(Math.round(Math.min(frameW, frameH) * 0.08), 20, 42);
-    const heroSpec = buildSlotMediaSpecFromDimensions({
-      scene,
-      slot: heroSlot,
-      rawW: mediaW,
-      rawH: mediaH,
-      frameRadius,
-      isLarge: true,
-    });
-    const mediaFrame: LayoutSlotMediaFrame = {
-      x: frameX,
-      y: frameY,
-      w: frameW,
-      h: frameH,
-      r: frameRadius,
-      isPlaceholder: !hasCustom,
-      isLarge: true,
-      hint: heroSpec.specText,
-      mediaSpec: heroSpec,
-    };
+    const squareFit = clamp(Math.round(Math.min(frameW, frameH) * 0.88), 96, 1020);
+    const frameRadius = clamp(Math.round(Math.min(frameW, frameH) * 0.08), 18, 40);
+    const heroCardRect = { x: frameX, y: frameY, w: frameW, h: frameH, r: frameRadius };
+    const mediaFrame = buildFullCardMediaFrame(heroSlot, heroCardRect, true)!;
+    mediaFrame.isPlaceholder = !hasCustom;
 
     const captionY = frameY + frameH + Math.round(footerGap * 0.6) + Math.round(captionH * 0.5);
     computedSlots.push({
       slotIndex: 0,
       slot: heroSlot,
-      cardRect: {
-        x: frameX,
-        y: frameY,
-        w: frameW,
-        h: frameH,
-        r: mediaFrame.r,
-      },
+      cardRect: heroCardRect,
       iconPos: {
         cx: frameCx,
-        cy: hasCustom ? frameCy : Math.round(frameY + frameH * 0.42),
+        cy: frameCy,
         sizePx: squareFit,
-        widthPx: hasCustom ? mediaW : squareFit,
-        heightPx: hasCustom ? mediaH : squareFit,
+        widthPx: hasCustom ? frameW : squareFit,
+        heightPx: hasCustom ? frameH : squareFit,
       },
       iconId: sanitizeExplainerIconId(heroSlot.iconId || 'svg_sparkle_burst'),
       mediaFrame,
@@ -847,13 +797,13 @@ function computeBaseMotionExplainerSceneLayout(
         {
           x: frameCx,
           y: captionY,
-          maxW: Math.round(innerW * 0.92),
-          fontSize: clamp(Math.round(22 * scaleUnit * slotScale(heroSlot)), 24, 72),
+          maxW: Math.round(innerW * 0.94),
+          fontSize: clamp(Math.round(27 * scaleUnit * slotScale(heroSlot)), 28, 82),
           align: 'center',
         },
         heroSlot.label || scene.title,
         2,
-        Math.max(28, captionH - 4)
+        Math.max(32, captionH)
       ),
       revealAtSec: Number(heroSlot.revealAtSec ?? sceneStart),
     });
@@ -862,54 +812,51 @@ function computeBaseMotionExplainerSceneLayout(
       const chipY = y + h - padY - footerChipH;
       const chipGapW = Math.max(12, Math.round(6 * scaleUnit));
       const chipW = Math.floor((innerW - (subChipSlots.length - 1) * chipGapW) / subChipSlots.length);
-      const maxChipIconFit = Math.max(32, footerChipH - 22);
-      const chipIconSize = clamp(
-        Math.round(footerChipH * 0.74),
-        Math.min(44, maxChipIconFit),
-        Math.min(maxChipIconFit, Math.round(chipW * 0.36))
-      );
-      const rawChipFont = clamp(Math.round(Math.min(footerChipH * 0.36, 18 * scaleUnit)), 20, 56);
+      const rawChipFont = clamp(Math.round(Math.min(footerChipH * 0.40, 22 * scaleUnit)), 24, 60);
 
       subChipSlots.forEach((s, idx) => {
         const cxCard = innerX + idx * (chipW + chipGapW);
-        const iconCx = cxCard + Math.round(chipIconSize * 0.58) + 8;
-        const textX = iconCx + Math.round(chipIconSize * 0.5) + Math.max(16, Math.round(8 * scaleUnit));
+        const isChipLarge = slotWantsLargeMedia(s);
+        const mediaBoxW = isChipLarge
+          ? clamp(Math.round(footerChipH * 1.15), footerChipH, Math.round(chipW * 0.42))
+          : Math.min(footerChipH, Math.round(chipW * 0.36));
+        const chipCardRect = {
+          x: cxCard,
+          y: chipY,
+          w: mediaBoxW,
+          h: footerChipH,
+          r: clamp(Math.round(Math.min(mediaBoxW, footerChipH) * 0.2), 12, 26),
+        };
+        const iconCx = Math.round(cxCard + mediaBoxW / 2);
         const cyChip = Math.round(chipY + footerChipH / 2);
-        const isCust = Boolean(s.customImageDataUrl);
+        const chipIconSize = clamp(Math.round(Math.min(mediaBoxW, footerChipH) * 0.88), 38, 320);
+        const textX = cxCard + mediaBoxW + Math.max(12, Math.round(7 * scaleUnit));
         computedSlots.push({
           slotIndex: idx + 1,
           slot: s,
-          cardRect: {
-            x: cxCard,
-            y: chipY,
-            w: chipW,
-            h: footerChipH,
-            r: clamp(Math.round(footerChipH * 0.24), 14, 32),
-          },
+          cardRect: chipCardRect,
           iconPos: {
             cx: iconCx,
             cy: cyChip,
             sizePx: chipIconSize,
-            widthPx: chipIconSize,
-            heightPx: chipIconSize,
+            widthPx: isChipLarge ? mediaBoxW : chipIconSize,
+            heightPx: isChipLarge ? footerChipH : chipIconSize,
           },
           iconId: sanitizeExplainerIconId(s.iconId),
-          mediaFrame: isCust || s.needsCustomPng
-            ? buildStandardSlotMediaFrame(s, iconCx, cyChip, chipIconSize + 12, chipIconSize + 12)
-            : undefined,
+          mediaFrame: buildFullCardMediaFrame(s, chipCardRect, isChipLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
               y: cyChip,
-              maxW: Math.max(80, cxCard + chipW - textX - 12),
+              maxW: Math.max(80, cxCard + chipW - textX - 2),
               fontSize: rawChipFont,
               align: 'left',
             },
             s.label,
-            1,
-            Math.max(22, footerChipH - 12)
+            2,
+            Math.max(26, footerChipH)
           ),
-          revealAtSec: Number(s.revealAtSec ?? sceneStart + (idx + 1) * 0.45),
+          revealAtSec: Number(s.revealAtSec ?? sceneStart),
         });
       });
     }
@@ -931,46 +878,31 @@ function computeBaseMotionExplainerSceneLayout(
   if (scene.template === 'headline') {
     const heroSlot = rawSlots[0];
     const extraSlots = rawSlots.slice(1, 3);
-    const hasChips = extraSlots.length > 0 && innerH > 360;
-    const chipH = hasChips ? clamp(Math.round(44 * scaleUnit), 58, Math.min(144, Math.round(innerH * 0.22))) : 0;
-    const chipGap = hasChips ? Math.max(14, Math.round(8 * scaleUnit)) : 0;
-    const mainZoneH = Math.max(140, innerH - chipH - chipGap);
+    const hasChips = extraSlots.length > 0;
+    const chipH = hasChips ? clamp(Math.round(46 * scaleUnit), 56, Math.min(148, Math.round(innerH * 0.24))) : 0;
+    const chipGap = hasChips ? Math.max(12, Math.round(7 * scaleUnit)) : 0;
+    const mainZoneH = Math.max(120, innerH - chipH - chipGap);
 
-    const minTitleReserve = Math.max(66, Math.round(mainZoneH * 0.24));
-    const minSubReserve = scene.subtitle ? Math.max(40, Math.round(mainZoneH * 0.12)) : 0;
-    const heroAreaCap = Math.max(80, mainZoneH - minTitleReserve - minSubReserve - 24);
+    const minTitleReserve = Math.max(64, Math.round(mainZoneH * 0.24));
+    const minSubReserve = scene.subtitle ? Math.max(38, Math.round(mainZoneH * 0.12)) : 0;
+    const heroAreaCap = Math.max(80, mainZoneH - minTitleReserve - minSubReserve - 14);
 
     const heroIsLarge = slotWantsLargeMedia(heroSlot);
-    const heroIconSize = heroSlot
-      ? clamp(
-          Math.round(
-            Math.min(
-              w * (heroIsLarge ? 0.74 : 0.60),
-              heroAreaCap * 0.88
-            )
-          ),
-          Math.min(120, Math.max(56, heroAreaCap - 24)),
-          Math.max(80, Math.min(720, heroAreaCap - 24))
-        )
+    const frameW = heroSlot
+      ? clamp(Math.round(innerW * (heroIsLarge ? 0.90 : 0.72)), 110, Math.round(innerW * 0.92))
       : 0;
-    const snappedHeadlineHero = heroIsLarge
-      ? fitToStandardAiMediaSize(
-          Math.round(innerW * 0.88),
-          Math.max(heroIconSize, heroAreaCap - 24),
-          true
-        )
-      : { w: heroIconSize, h: heroIconSize };
-    const heroMediaW = snappedHeadlineHero.w;
-    const heroMediaH = snappedHeadlineHero.h;
+    const frameH = heroSlot
+      ? clamp(Math.round(Math.min(heroAreaCap, frameW * (isNarrowBox ? 1.0 : 0.68))), 100, heroAreaCap)
+      : 0;
+    const heroIconSize = clamp(Math.round(Math.min(frameW, frameH) * 0.88), 84, 760);
 
     const centerX = Math.round(x + w / 2);
-    const heroBoxOuterPad = 20;
-    const heroIconCy = innerY + Math.round((heroMediaH + heroBoxOuterPad) / 2) + 4;
+    const heroIconCy = innerY + Math.round(frameH / 2) + 2;
 
     const headlineTitleAreaTop = heroSlot
-      ? heroIconCy + Math.round((heroMediaH + heroBoxOuterPad) / 2) + Math.max(14, Math.round(10 * scaleUnit))
+      ? heroIconCy + Math.round(frameH / 2) + Math.max(14, Math.round(10 * scaleUnit))
       : innerY + Math.round(mainZoneH * 0.16);
-    const subReservePx = scene.subtitle ? Math.max(38, Math.round(rawSubSize * 1.55)) : 10;
+    const subReservePx = scene.subtitle ? Math.max(40, Math.round(rawSubSize * 1.55)) : 10;
     const headlineTitleMaxH = Math.max(
       48,
       innerY + mainZoneH - headlineTitleAreaTop - subReservePx
@@ -979,7 +911,7 @@ function computeBaseMotionExplainerSceneLayout(
     const headlineTitleFitted = fitExplainerText(
       scene.title,
       innerW,
-      clamp(Math.round(rawTitleSize * 1.08), 34, 120),
+      clamp(Math.round(rawTitleSize * 1.10), 38, 128),
       2,
       headlineTitleMaxH
     );
@@ -1001,11 +933,11 @@ function computeBaseMotionExplainerSceneLayout(
     let headlineSubSpec: LayoutTextSpec | undefined;
     if (scene.subtitle) {
       const subSubTop = headlineTitleY + Math.round(titleBlockH * 0.5) + Math.max(8, Math.round(6 * scaleUnit));
-      const subAvailH = Math.max(26, innerY + mainZoneH - subSubTop);
+      const subAvailH = Math.max(28, innerY + mainZoneH - subSubTop);
       const subFitted = fitExplainerText(
         scene.subtitle,
         innerW,
-        clamp(Math.round(rawSubSize * 1.08), 22, 62),
+        clamp(Math.round(rawSubSize * 1.12), 24, 66),
         2,
         subAvailH
       );
@@ -1021,80 +953,83 @@ function computeBaseMotionExplainerSceneLayout(
       };
     }
 
+    const chipY = hasChips ? y + h - padY - chipH : y + h - padY;
+    const heroLabelTop = (headlineSubSpec ? headlineSubSpec.y + Math.round(headlineSubSpec.fontSize * 0.65) : headlineTitleY + Math.round(titleBlockH * 0.5)) + Math.max(6, Math.round(4 * scaleUnit));
+    const heroLabelMaxH = Math.max(24, chipY - heroLabelTop - (hasChips ? chipGap : 4));
+
     if (heroSlot) {
-      const frameW = Math.round(heroMediaW + 20);
-      const frameH = Math.round(heroMediaH + 18);
+      const heroCardRect = {
+        x: centerX - Math.round(frameW / 2),
+        y: heroIconCy - Math.round(frameH / 2),
+        w: frameW,
+        h: frameH,
+        r: clamp(Math.round(Math.min(frameW, frameH) * 0.10), 16, 36),
+      };
       computedSlots.push({
         slotIndex: 0,
         slot: heroSlot,
-        cardRect: {
-          x: centerX - Math.round(frameW / 2),
-          y: heroIconCy - Math.round(frameH / 2),
-          w: frameW,
-          h: frameH,
-          r: Math.round(Math.min(frameW, frameH) * 0.14),
-        },
+        cardRect: heroCardRect,
         iconPos: {
           cx: centerX,
           cy: heroIconCy,
           sizePx: heroIconSize,
-          widthPx: heroIsLarge ? heroMediaW : heroIconSize,
-          heightPx: heroIsLarge ? heroMediaH : heroIconSize,
+          widthPx: heroIsLarge ? frameW : heroIconSize,
+          heightPx: heroIsLarge ? frameH : heroIconSize,
         },
         iconId: sanitizeExplainerIconId(heroSlot.iconId),
-        mediaFrame: buildStandardSlotMediaFrame(heroSlot, centerX, heroIconCy, frameW, frameH, heroIsLarge),
+        mediaFrame: buildFullCardMediaFrame(heroSlot, heroCardRect, heroIsLarge),
         labelPos: finalizeTextSpec(
           {
             x: centerX,
-            y: y + h - padY - Math.round(rawSubSize * 0.8),
-            maxW: Math.round(innerW * 0.88),
-            fontSize: clamp(Math.round(20 * scaleUnit), 24, 64),
+            y: Math.round(heroLabelTop + heroLabelMaxH * 0.5),
+            maxW: Math.round(innerW * 0.92),
+            fontSize: clamp(Math.round(25 * scaleUnit), 26, 68),
             align: 'center',
           },
           heroSlot.label || '',
-          1
+          2,
+          heroLabelMaxH
         ),
         revealAtSec: Number(heroSlot.revealAtSec ?? sceneStart),
       });
     }
 
     if (hasChips) {
-      const chipY = y + h - padY - chipH;
       const chipGapW = Math.max(12, Math.round(6 * scaleUnit));
       const chipW = Math.round((innerW - (extraSlots.length - 1) * chipGapW) / extraSlots.length);
-      const maxChipIconFit = Math.max(32, chipH - 22);
-      const chipIconSize = clamp(
-        Math.round(chipH * 0.74),
-        Math.min(44, maxChipIconFit),
-        Math.min(maxChipIconFit, Math.round(chipW * 0.36))
-      );
-      const rawChipFont = clamp(Math.round(Math.min(chipH * 0.36, 18 * scaleUnit)), 22, 58);
+      const rawChipFont = clamp(Math.round(Math.min(chipH * 0.40, 22 * scaleUnit)), 24, 62);
 
       extraSlots.forEach((s, idx) => {
         const cxCard = innerX + idx * (chipW + chipGapW);
-        const iconCx = cxCard + Math.round(chipIconSize * 0.58) + 8;
+        const isChipLarge = slotWantsLargeMedia(s);
+        const mediaBoxW = isChipLarge
+          ? clamp(Math.round(chipH * 1.15), chipH, Math.round(chipW * 0.42))
+          : Math.min(chipH, Math.round(chipW * 0.36));
+        const chipCardRect = {
+          x: cxCard,
+          y: chipY,
+          w: mediaBoxW,
+          h: chipH,
+          r: clamp(Math.round(Math.min(mediaBoxW, chipH) * 0.2), 12, 26),
+        };
+        const iconCx = Math.round(cxCard + mediaBoxW / 2);
         const cyChip = Math.round(chipY + chipH / 2);
-        const textX = iconCx + Math.round(chipIconSize * 0.5) + Math.max(16, Math.round(8 * scaleUnit));
-        const maxChipTextW = Math.max(80, cxCard + chipW - textX - 12);
+        const chipIconSize = clamp(Math.round(Math.min(mediaBoxW, chipH) * 0.88), 38, 320);
+        const textX = cxCard + mediaBoxW + Math.max(12, Math.round(7 * scaleUnit));
+        const maxChipTextW = Math.max(80, cxCard + chipW - textX - 2);
         computedSlots.push({
           slotIndex: idx + 1,
           slot: s,
-          cardRect: {
-            x: cxCard,
-            y: chipY,
-            w: chipW,
-            h: chipH,
-            r: clamp(Math.round(chipH * 0.24), 14, 34),
-          },
+          cardRect: chipCardRect,
           iconPos: {
             cx: iconCx,
             cy: cyChip,
             sizePx: chipIconSize,
-            widthPx: chipIconSize,
-            heightPx: chipIconSize,
+            widthPx: isChipLarge ? mediaBoxW : chipIconSize,
+            heightPx: isChipLarge ? chipH : chipIconSize,
           },
           iconId: sanitizeExplainerIconId(s.iconId),
-          mediaFrame: buildStandardSlotMediaFrame(s, iconCx, cyChip, chipIconSize + 12, chipIconSize + 12),
+          mediaFrame: buildFullCardMediaFrame(s, chipCardRect, isChipLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
@@ -1104,10 +1039,10 @@ function computeBaseMotionExplainerSceneLayout(
               align: 'left',
             },
             s.label,
-            1,
-            Math.max(24, chipH - 12)
+            2,
+            Math.max(26, chipH)
           ),
-          revealAtSec: Number(s.revealAtSec ?? sceneStart + (idx + 1) * 0.45),
+          revealAtSec: Number(s.revealAtSec ?? sceneStart),
         });
       });
     }
@@ -1124,79 +1059,74 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 2. NUMBERED LIST & 8. TIMELINE TEMPLATES (Vertical Rows / Spine + Large Photo Grid)
+  // 2. NUMBERED LIST & 8. TIMELINE TEMPLATES (Full-Bleed Left Card + Big Outside Text)
   // ---------------------------------------------------------------------------
   if (scene.template === 'numbered_list' || scene.template === 'timeline') {
     const count = Math.max(1, slotsCount);
     const hasAnyLarge = rawSlots.some((s) => slotWantsLargeMedia(s));
 
-    // When a 2-item list highlights LARGE photos/subjects (e.g. Tiger & Lion),
-    // switch from cramped horizontal bars to tall 2-column vertical Photo Showcase Cards!
+    // When a 2-item list highlights LARGE photos/subjects, use 2 side-by-side full visual cards + large outside labels below
     if (scene.template === 'numbered_list' && count === 2 && hasAnyLarge && bodyH >= 240) {
-      const gapW = Math.max(18, Math.round(10 * scaleUnit));
+      const gapW = Math.max(20, Math.round(11 * scaleUnit));
       const colW = Math.max(120, Math.floor((innerW - gapW) / 2));
-      const colH = bodyH;
+      const hasAnySub = rawSlots.some((s) => Boolean(s.sublabel && s.sublabel.trim()));
+      const textGap = Math.max(12, Math.round(7 * scaleUnit));
+      const reserveTextH = hasAnySub ? Math.max(92, Math.round(bodyH * 0.34)) : Math.max(76, Math.round(bodyH * 0.28));
+      const cardH = clamp(Math.round(Math.min(bodyH - textGap - reserveTextH, colW * 1.24)), 88, Math.round(bodyH * 0.68));
+      const cardY = bodyY + Math.max(0, Math.round((bodyH - (cardH + textGap + reserveTextH)) * 0.35));
       const rawLabelFont = clamp(
-        Math.round(Math.min(colW * 0.18, 22 * scaleUnit, titleSpec.fontSize * 0.82)),
-        26,
-        74
+        Math.round(Math.max(28, Math.min(colW * 0.22, 25 * scaleUnit, titleSpec.fontSize * 0.88))),
+        28,
+        82
       );
-      const rawSubFont = clamp(Math.round(Math.min(colW * 0.13, 14.5 * scaleUnit)), 20, 46);
+      const rawSubFont = clamp(Math.round(Math.max(20, Math.min(colW * 0.15, 16.5 * scaleUnit))), 20, 48);
 
       rawSlots.forEach((slot, idx) => {
         const cxCard = innerX + idx * (colW + gapW);
         const centerColX = Math.round(cxCard + colW / 2);
         const isLarge = slotWantsLargeMedia(slot);
         const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
-        const cardPadY = Math.max(12, Math.round(colH * 0.04));
-        const mediaZoneH = Math.max(70, Math.round(colH * (hasSub ? 0.50 : 0.56)));
-        const maxIconH = Math.max(40, mediaZoneH - 22);
-        const maxIconW = Math.max(40, colW - 28);
-        const iconSize = clamp(Math.round(Math.min(maxIconW * 0.86, maxIconH)), 44, 420);
-        const snappedMedia = isLarge
-          ? fitToStandardAiMediaSize(Math.round(colW * 0.88), maxIconH, true)
-          : { w: iconSize, h: iconSize };
-        const mediaW = snappedMedia.w;
-        const mediaH = snappedMedia.h;
-        const iconCy = Math.round(bodyY + cardPadY + mediaZoneH / 2);
-        const textZoneTop = bodyY + cardPadY + mediaZoneH + 10;
-        const textZoneH = Math.max(40, bodyY + colH - cardPadY - textZoneTop);
-        const labelMaxH = hasSub ? Math.round(textZoneH * 0.62) : textZoneH;
+        const cardRect = {
+          x: cxCard,
+          y: cardY,
+          w: colW,
+          h: cardH,
+          r: clamp(Math.round(Math.min(colW, cardH) * 0.12), 16, 34),
+        };
+        const iconSize = clamp(Math.round(Math.min(colW, cardH) * 0.88), 54, 480);
+        const iconCy = Math.round(cardY + cardH / 2);
+        const textZoneTop = cardY + cardH + textGap;
+        const textZoneH = Math.max(54, bodyY + bodyH - textZoneTop);
+        const labelMaxH = hasSub ? Math.round(textZoneH * 0.64) : textZoneH;
         const labelCy = hasSub
           ? Math.round(textZoneTop + labelMaxH * 0.5)
-          : Math.round(textZoneTop + textZoneH * 0.5);
-        const subMaxH = hasSub ? Math.max(22, Math.round(textZoneH * 0.30)) : 0;
-        const subCy = Math.round(textZoneTop + textZoneH - subMaxH * 0.5);
+          : Math.round(textZoneTop + Math.min(textZoneH * 0.48, rawLabelFont * 1.45));
+        const subMaxH = hasSub ? Math.max(24, Math.round(textZoneH * 0.30)) : 0;
+        const subCy = Math.round(textZoneTop + labelMaxH + subMaxH * 0.5);
 
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: cxCard,
-            y: bodyY,
-            w: colW,
-            h: colH,
-            r: clamp(Math.round(colW * 0.08), 18, 34),
-          },
+          cardRect,
           iconPos: {
             cx: centerColX,
             cy: iconCy,
             sizePx: iconSize,
-            widthPx: mediaW,
-            heightPx: mediaH,
+            widthPx: isLarge ? colW : iconSize,
+            heightPx: isLarge ? cardH : iconSize,
           },
           iconId: sanitizeExplainerIconId(slot.iconId || `num_${Math.min(10, idx + 1)}`),
-          mediaFrame: buildStandardSlotMediaFrame(slot, centerColX, iconCy, mediaW + 12, mediaH + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: centerColX,
               y: labelCy,
-              maxW: Math.max(96, colW - 24),
-              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 22, 80),
+              maxW: Math.max(100, colW + Math.round(gapW * 0.36)),
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 26, 86),
               align: 'center',
             },
             slot.label,
-            2,
+            hasSub ? 2 : 3,
             labelMaxH
           ),
           sublabelPos: hasSub
@@ -1204,7 +1134,7 @@ function computeBaseMotionExplainerSceneLayout(
                 {
                   x: centerColX,
                   y: subCy,
-                  maxW: Math.max(96, colW - 24),
+                  maxW: Math.max(100, colW + Math.round(gapW * 0.36)),
                   fontSize: rawSubFont,
                   align: 'center',
                 },
@@ -1213,7 +1143,7 @@ function computeBaseMotionExplainerSceneLayout(
                 subMaxH
               )
             : undefined,
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       });
 
@@ -1228,39 +1158,36 @@ function computeBaseMotionExplainerSceneLayout(
       };
     }
 
-    const gapY = Math.max(count >= 5 ? 8 : 11, Math.round((count >= 5 ? 4.5 : 6) * scaleUnit));
-    const totalAvailH = Math.max(80, bodyH - gapY * (count - 1));
-    const rowWeights = rawSlots.map((s) => (slotWantsLargeMedia(s) && hasAnyLarge ? 1.38 : 0.92));
+    const gapY = Math.max(count >= 5 ? 10 : 14, Math.round((count >= 5 ? 5.5 : 8) * scaleUnit));
+    const totalAvailH = Math.max(88, bodyH - gapY * (count - 1));
+    const rowWeights = rawSlots.map((s) => (slotWantsLargeMedia(s) && hasAnyLarge ? 1.32 : 0.94));
     const totalWeight = rowWeights.reduce((acc, v) => acc + v, 0) || count;
-    const avgRowH = Math.max(48, Math.floor(totalAvailH / count));
+    const avgRowH = Math.max(54, Math.floor(totalAvailH / count));
 
-    const maxRowIconCap = Math.max(32, avgRowH - 22);
-    const minIconPx = Math.min(maxRowIconCap, Math.max(36, Math.round(avgRowH * 0.72)));
-    const minLabelPx = Math.min(24, Math.max(16, Math.round(avgRowH * 0.34)));
-    const baseIconSize = clamp(
-      Math.round(Math.min(maxRowIconCap, innerW * 0.32, 122 * scaleUnit)),
-      minIconPx,
-      Math.max(minIconPx, Math.min(400, maxRowIconCap))
-    );
+    const minLabelPx = Math.min(30, Math.max(22, Math.round(avgRowH * 0.38)));
     const rawLabelFont = clamp(
-      Math.round(Math.min(avgRowH * 0.34, 21.5 * scaleUnit, titleSpec.fontSize * 0.82)),
+      Math.round(Math.max(24, Math.min(avgRowH * 0.42, 26 * scaleUnit, titleSpec.fontSize * 0.88))),
       minLabelPx,
-      78
+      86
     );
-    const rawSubFont = clamp(Math.round(Math.min(avgRowH * 0.2, 14.5 * scaleUnit)), 16, 44);
-    const spineX = innerX + Math.round(baseIconSize * 0.54) + 8;
+    const rawSubFont = clamp(Math.round(Math.max(18, Math.min(avgRowH * 0.24, 16 * scaleUnit))), 18, 46);
 
     let cursorRowY = bodyY;
     const computedRowTops: number[] = [];
     const computedRowHeights: number[] = [];
     rawSlots.forEach((_, idx) => {
       const rh = hasAnyLarge
-        ? Math.max(52, Math.floor((totalAvailH * rowWeights[idx]) / totalWeight))
+        ? Math.max(58, Math.floor((totalAvailH * rowWeights[idx]) / totalWeight))
         : avgRowH;
       computedRowTops.push(cursorRowY);
       computedRowHeights.push(rh);
       cursorRowY += rh + gapY;
     });
+
+    const firstMediaW = hasAnyLarge
+      ? clamp(Math.round(avgRowH * 1.15), avgRowH, Math.round(innerW * 0.38))
+      : clamp(avgRowH, 48, Math.round(innerW * 0.34));
+    const spineX = innerX + Math.round(firstMediaW / 2);
 
     if (scene.template === 'timeline' && count >= 2) {
       timelineSpine = {
@@ -1270,7 +1197,7 @@ function computeBaseMotionExplainerSceneLayout(
         y2: Math.round(
           computedRowTops[count - 1] + computedRowHeights[count - 1] / 2
         ),
-        thickness: clamp(Math.round(2.6 * scaleUnit), 4, 11),
+        thickness: clamp(Math.round(2.8 * scaleUnit), 4, 11),
       };
     }
 
@@ -1279,34 +1206,25 @@ function computeBaseMotionExplainerSceneLayout(
       const thisRowH = computedRowHeights[idx];
       const isTimeline = scene.template === 'timeline';
       const isLarge = slotWantsLargeMedia(slot);
-      const thisRowIconCap = Math.max(32, thisRowH - 22);
-      const slotIconSz = clamp(
-        Math.round(Math.min(thisRowIconCap, baseIconSize * (isLarge ? 1.12 : 1))),
-        Math.min(minIconPx, thisRowIconCap),
-        Math.min(420, thisRowIconCap, Math.round(innerW * 0.32))
-      );
-      const cardX = isTimeline ? spineX + Math.round(slotIconSz * 0.62) + 8 : innerX;
-      const cardW = isTimeline ? Math.max(140, innerX + innerW - cardX) : innerW;
-      const snappedRowMedia =
-        isLarge && !isTimeline
-          ? fitToStandardAiMediaSize(
-              Math.round(cardW * 0.44),
-              Math.max(slotIconSz, thisRowH - 18),
-              true
-            )
-          : { w: slotIconSz, h: slotIconSz };
-      const largeMediaW = snappedRowMedia.w;
-      const largeMediaH = snappedRowMedia.h;
+      const mediaBoxH = Math.max(48, thisRowH);
+      const mediaBoxW = isTimeline
+        ? firstMediaW
+        : isLarge
+        ? clamp(Math.round(mediaBoxH * 1.18), mediaBoxH, Math.round(innerW * 0.40))
+        : clamp(mediaBoxH, 48, Math.round(innerW * 0.36));
 
-      const iconCx = isTimeline ? spineX : cardX + Math.round(largeMediaW * 0.54) + 14;
-      const iconCy = Math.round(rowY + thisRowH / 2);
-      const textX = isTimeline
-        ? cardX + Math.round(Math.max(18, 9 * scaleUnit))
-        : iconCx + Math.round(largeMediaW * 0.5) + Math.max(22, Math.round(12 * scaleUnit));
-      const textMaxW = Math.max(
-        110,
-        cardX + cardW - textX - Math.max(14, Math.round(7 * scaleUnit))
-      );
+      const cardRect = {
+        x: innerX,
+        y: rowY,
+        w: mediaBoxW,
+        h: mediaBoxH,
+        r: clamp(Math.round(Math.min(mediaBoxW, mediaBoxH) * 0.18), 14, 30),
+      };
+      const iconCx = Math.round(innerX + mediaBoxW / 2);
+      const iconCy = Math.round(rowY + mediaBoxH / 2);
+      const slotIconSz = clamp(Math.round(Math.min(mediaBoxW, mediaBoxH) * 0.88), 42, 440);
+      const textX = innerX + mediaBoxW + Math.max(18, Math.round(11 * scaleUnit));
+      const textMaxW = Math.max(110, innerX + innerW - textX - 2);
       const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
 
       const defaultNumIcon = `num_${Math.min(10, idx + 1)}`;
@@ -1317,60 +1235,47 @@ function computeBaseMotionExplainerSceneLayout(
       const labelPos = finalizeTextSpec(
         {
           x: textX,
-          y: hasSub ? Math.round(rowY + thisRowH * 0.33) : iconCy,
+          y: hasSub ? Math.round(rowY + mediaBoxH * 0.33) : iconCy,
           maxW: textMaxW,
           fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), minLabelPx, 96),
           align: 'left',
         },
         slot.label,
         2,
-        Math.round(thisRowH * (hasSub ? 0.48 : 0.82))
+        Math.round(mediaBoxH * (hasSub ? 0.54 : 0.92))
       );
 
       const sublabelPos = hasSub
         ? finalizeTextSpec(
             {
               x: textX,
-              y: Math.round(rowY + thisRowH * 0.77),
+              y: Math.round(rowY + mediaBoxH * 0.77),
               maxW: textMaxW,
               fontSize: rawSubFont,
               align: 'left',
             },
             slot.sublabel!,
             1,
-            Math.round(thisRowH * 0.28)
+            Math.round(mediaBoxH * 0.30)
           )
         : undefined;
 
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: cardX,
-          y: rowY,
-          w: cardW,
-          h: thisRowH,
-          r: clamp(Math.round(thisRowH * 0.18), 16, 36),
-        },
+        cardRect,
         iconPos: {
           cx: iconCx,
           cy: iconCy,
           sizePx: slotIconSz,
-          widthPx: largeMediaW,
-          heightPx: largeMediaH,
+          widthPx: isLarge ? mediaBoxW : slotIconSz,
+          heightPx: isLarge ? mediaBoxH : slotIconSz,
         },
         iconId: resolvedIcon,
-        mediaFrame: buildStandardSlotMediaFrame(
-          slot,
-          iconCx,
-          iconCy,
-          largeMediaW + (isLarge ? 12 : 12),
-          largeMediaH + (isLarge ? 10 : 12),
-          isLarge
-        ),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos,
         sublabelPos,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.45),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -1387,64 +1292,73 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 3. FLOWCHART & 5. FORMULA TEMPLATES
+  // 3. FLOWCHART & 5. FORMULA TEMPLATES (Full-Bleed Card + Big Outside Text)
   // ---------------------------------------------------------------------------
   if (scene.template === 'flowchart' || scene.template === 'formula') {
     const count = Math.max(1, slotsCount);
-    // Use vertical stack when box is narrow/portrait and has 3+ steps so text stays large & crisp
-    const useVertical = (isNarrowBox || w < 720) && count >= 3;
-    const connSize = clamp(Math.round(52 * scaleUnit), 64, 190);
+    const connSize = clamp(Math.round(40 * scaleUnit), 48, 108);
+    const prelimGapW = count > 1 ? Math.max(connSize + 14, Math.round(innerW * 0.085)) : 0;
+    const prelimNodeW = Math.floor((innerW - prelimGapW * (count - 1)) / count);
+    const useVertical = (prelimNodeW < 155 || (isNarrowBox && w < 620 && count >= 4)) && count >= 3;
 
     if (!useVertical) {
-      const gapW = count > 1 ? Math.max(connSize + 18, Math.round(innerW * 0.09)) : 0;
-      const nodeW = Math.max(100, Math.floor((innerW - gapW * (count - 1)) / count));
-      const nodeH = bodyH;
+      const gapW = prelimGapW;
+      const nodeW = Math.max(110, prelimNodeW);
+      const hasAnySub = rawSlots.some((s) => Boolean(s.sublabel && s.sublabel.trim()));
+      const textGap = Math.max(12, Math.round(7 * scaleUnit));
+      const reserveTextH = hasAnySub ? Math.max(94, Math.round(bodyH * 0.35)) : Math.max(82, Math.round(bodyH * 0.32));
+      const cardH = clamp(
+        Math.round(Math.min(bodyH - textGap - reserveTextH, nodeW * 1.24)),
+        90,
+        Math.round(bodyH * 0.62)
+      );
+      const cardY = bodyY + Math.max(0, Math.round((bodyH - (cardH + textGap + reserveTextH)) * 0.35));
+
       const rawLabelFont = clamp(
-        Math.round(Math.min(nodeW * 0.2, 20.5 * scaleUnit, titleSpec.fontSize * 0.82)),
-        22,
-        66
+        Math.round(Math.max(26, Math.min(nodeW * 0.21, 23 * scaleUnit, titleSpec.fontSize * 0.86))),
+        26,
+        72
       );
       const rawSubFont = clamp(
-        Math.round(Math.min(nodeW * 0.145, 14.5 * scaleUnit)),
-        17,
-        42
+        Math.round(Math.max(19, Math.min(nodeW * 0.145, 15.5 * scaleUnit))),
+        19,
+        44
       );
 
       rawSlots.forEach((slot, idx) => {
         const nx = innerX + idx * (nodeW + gapW);
-        const ny = bodyY;
         const ncx = Math.round(nx + nodeW / 2);
         const hasSub = Boolean(slot.sublabel);
         const isLargeSlot = slotWantsLargeMedia(slot);
-        const useWideMedia = isLargeSlot;
-        const cardPadY = Math.max(10, Math.round(nodeH * 0.04));
-        const mediaZoneH = Math.max(60, Math.round(nodeH * (hasSub ? 0.48 : 0.55)));
-        const maxIconH = Math.max(36, mediaZoneH - 22);
-        const maxIconW = Math.max(36, nodeW - 26);
-        const iconSize = clamp(Math.round(Math.min(maxIconW * 0.86, maxIconH)), 42, 420);
-        const snappedMedia = useWideMedia
-          ? fitToStandardAiMediaSize(Math.round(nodeW * 0.88), maxIconH, true)
-          : { w: iconSize, h: iconSize };
-        const mediaW = snappedMedia.w;
-        const mediaH = snappedMedia.h;
-        const iconCy = Math.round(ny + cardPadY + mediaZoneH / 2);
-        const textZoneTop = ny + cardPadY + mediaZoneH + 10;
-        const textZoneH = Math.max(36, ny + nodeH - cardPadY - textZoneTop);
-        const labelMaxH = hasSub ? Math.round(textZoneH * 0.62) : textZoneH;
-        const labelCy = Math.round(textZoneTop + labelMaxH * 0.5);
-        const subMaxH = hasSub ? Math.max(20, Math.round(textZoneH * 0.30)) : 0;
-        const subCy = Math.round(textZoneTop + textZoneH - subMaxH * 0.5);
+        const cardRect = {
+          x: nx,
+          y: cardY,
+          w: nodeW,
+          h: cardH,
+          r: clamp(Math.round(Math.min(nodeW, cardH) * 0.12), 14, 32),
+        };
+        const iconSize = clamp(Math.round(Math.min(nodeW, cardH) * 0.88), 52, 460);
+        const iconCy = Math.round(cardY + cardH / 2);
+        const textZoneTop = cardY + cardH + textGap;
+        const textZoneH = Math.max(52, bodyY + bodyH - textZoneTop);
+        const labelMaxH = hasSub ? Math.round(textZoneH * 0.64) : textZoneH;
+        const labelCy = hasSub
+          ? Math.round(textZoneTop + labelMaxH * 0.5)
+          : Math.round(textZoneTop + Math.min(textZoneH * 0.46, rawLabelFont * 1.5));
+        const subMaxH = hasSub ? Math.max(24, Math.round(textZoneH * 0.30)) : 0;
+        const subCy = Math.round(textZoneTop + labelMaxH + subMaxH * 0.5);
+        const outsideTextW = Math.max(110, Math.round(nodeW + gapW * 0.56));
 
         const labelPos = finalizeTextSpec(
           {
             x: ncx,
             y: labelCy,
-            maxW: Math.max(84, nodeW - 22),
-            fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 20, 80),
+            maxW: outsideTextW,
+            fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 24, 78),
             align: 'center',
           },
           slot.label,
-          2,
+          hasSub ? 2 : 3,
           labelMaxH
         );
 
@@ -1453,7 +1367,7 @@ function computeBaseMotionExplainerSceneLayout(
               {
                 x: ncx,
                 y: subCy,
-                maxW: Math.max(84, nodeW - 22),
+                maxW: outsideTextW,
                 fontSize: rawSubFont,
                 align: 'center',
               },
@@ -1466,25 +1380,19 @@ function computeBaseMotionExplainerSceneLayout(
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: nx,
-            y: ny,
-            w: nodeW,
-            h: nodeH,
-            r: clamp(Math.round(nodeW * 0.1), 16, 36),
-          },
+          cardRect,
           iconPos: {
             cx: ncx,
             cy: iconCy,
             sizePx: iconSize,
-            widthPx: useWideMedia ? mediaW : iconSize,
-            heightPx: useWideMedia ? mediaH : iconSize,
+            widthPx: isLargeSlot ? nodeW : iconSize,
+            heightPx: isLargeSlot ? cardH : iconSize,
           },
           iconId: sanitizeExplainerIconId(slot.iconId),
-          mediaFrame: buildStandardSlotMediaFrame(slot, ncx, iconCy, (useWideMedia ? mediaW : iconSize) + 12, (useWideMedia ? mediaH : iconSize) + 12, isLargeSlot),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLargeSlot),
           labelPos,
           sublabelPos,
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
 
         if (idx < count - 1) {
@@ -1494,83 +1402,73 @@ function computeBaseMotionExplainerSceneLayout(
               ? resolveFormulaOpIcon(slot.operatorAfter, isLastConn)
               : 'arrow_right';
           const nextReveal = Number(
-            rawSlots[idx + 1]?.revealAtSec ?? sceneStart + (idx + 1) * 0.45
+            rawSlots[idx + 1]?.revealAtSec ?? sceneStart
           );
           connectors.push({
             id: `conn_${idx}`,
             iconId: connIcon,
             cx: Math.round(nx + nodeW + gapW / 2),
-            cy: Math.round(ny + nodeH * 0.46),
+            cy: iconCy,
             sizePx: connSize,
-            revealAtSec: Math.max(sceneStart, nextReveal - 0.12),
+            revealAtSec: Math.max(sceneStart, nextReveal - 0.03),
           });
         }
       });
     } else {
-      const safeConnSize = clamp(Math.round(Math.min(connSize, bodyH / Math.max(3, count * 2.5))), 32, 160);
+      const safeConnSize = clamp(Math.round(Math.min(connSize, bodyH / Math.max(3, count * 2.5))), 32, 120);
       const gapH = Math.max(safeConnSize + 10, Math.round(12 * scaleUnit));
-      const nodeH = Math.max(54, Math.floor((bodyH - gapH * (count - 1)) / count));
-      const maxNodeIconCap = Math.max(32, nodeH - 20);
-      const iconSize = clamp(
-        Math.round(Math.min(maxNodeIconCap, 118 * scaleUnit, innerW * 0.32)),
-        Math.min(44, maxNodeIconCap),
-        Math.min(380, maxNodeIconCap)
-      );
+      const nodeH = Math.max(58, Math.floor((bodyH - gapH * (count - 1)) / count));
       const rawLabelFont = clamp(
-        Math.round(Math.min(nodeH * 0.32, 21 * scaleUnit, titleSpec.fontSize * 0.82)),
-        18,
-        72
+        Math.round(Math.max(24, Math.min(nodeH * 0.42, 25 * scaleUnit, titleSpec.fontSize * 0.86))),
+        22,
+        78
       );
 
       rawSlots.forEach((slot, idx) => {
         const ny = bodyY + idx * (nodeH + gapH);
         const isLarge = slotWantsLargeMedia(slot);
-        const snappedVFlow = isLarge
-          ? fitToStandardAiMediaSize(
-              Math.round(innerW * 0.44),
-              Math.max(iconSize, nodeH - 18),
-              true
-            )
-          : { w: iconSize, h: iconSize };
-        const mediaW = snappedVFlow.w;
-        const mediaH = snappedVFlow.h;
-        const iconCx = innerX + Math.round(mediaW * 0.54) + 14;
+        const mediaBoxW = isLarge
+          ? clamp(Math.round(nodeH * 1.18), nodeH, Math.round(innerW * 0.40))
+          : clamp(nodeH, 48, Math.round(innerW * 0.36));
+        const cardRect = {
+          x: innerX,
+          y: ny,
+          w: mediaBoxW,
+          h: nodeH,
+          r: clamp(Math.round(Math.min(mediaBoxW, nodeH) * 0.18), 14, 30),
+        };
+        const iconCx = Math.round(innerX + mediaBoxW / 2);
         const iconCy = Math.round(ny + nodeH / 2);
-        const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(22, Math.round(12 * scaleUnit));
-        const maxTxtW = Math.max(100, innerX + innerW - textX - 18);
+        const iconSize = clamp(Math.round(Math.min(mediaBoxW, nodeH) * 0.88), 42, 420);
+        const textX = innerX + mediaBoxW + Math.max(18, Math.round(11 * scaleUnit));
+        const maxTxtW = Math.max(100, innerX + innerW - textX - 2);
 
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: innerX,
-            y: ny,
-            w: innerW,
-            h: nodeH,
-            r: clamp(Math.round(nodeH * 0.18), 16, 34),
-          },
+          cardRect,
           iconPos: {
             cx: iconCx,
             cy: iconCy,
             sizePx: iconSize,
-            widthPx: mediaW,
-            heightPx: mediaH,
+            widthPx: isLarge ? mediaBoxW : iconSize,
+            heightPx: isLarge ? nodeH : iconSize,
           },
           iconId: sanitizeExplainerIconId(slot.iconId),
-          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, iconCy, mediaW + 12, mediaH + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
               y: iconCy,
               maxW: maxTxtW,
-              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 18, 78),
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 22, 82),
               align: 'left',
             },
             slot.label,
             2,
-            Math.max(26, nodeH - 14)
+            Math.max(28, nodeH)
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
 
         if (idx < count - 1) {
@@ -1580,15 +1478,15 @@ function computeBaseMotionExplainerSceneLayout(
               ? resolveFormulaOpIcon(slot.operatorAfter, isLastConn)
               : 'arrow_down';
           const nextReveal = Number(
-            rawSlots[idx + 1]?.revealAtSec ?? sceneStart + (idx + 1) * 0.45
+            rawSlots[idx + 1]?.revealAtSec ?? sceneStart
           );
           connectors.push({
             id: `conn_${idx}`,
             iconId: connIcon,
-            cx: Math.round(innerX + innerW / 2),
+            cx: iconCx,
             cy: Math.round(ny + nodeH + gapH / 2),
             sizePx: safeConnSize,
-            revealAtSec: Math.max(sceneStart, nextReveal - 0.12),
+            revealAtSec: Math.max(sceneStart, nextReveal - 0.03),
           });
         }
       });
@@ -1606,24 +1504,33 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 4. COMPARISON TEMPLATE (Side-by-side VS)
+  // 4. COMPARISON TEMPLATE (Side-by-side VS: Full Visual Card + Big Outside Label)
   // ---------------------------------------------------------------------------
   if (scene.template === 'comparison') {
     const leftSlot = rawSlots[0];
     const rightSlot = rawSlots[1];
-    const vsSize = clamp(Math.round(58 * scaleUnit), 64, 196);
+    const vsSize = clamp(Math.round(52 * scaleUnit), 56, 156);
     const gapW = Math.max(vsSize + 20, Math.round(innerW * 0.11));
     const colW = Math.max(120, Math.floor((innerW - gapW) / 2));
-    const colH = bodyH;
+    const hasAnySub = [leftSlot, rightSlot].some((s) => Boolean(s?.sublabel?.trim()));
+    const textGap = Math.max(12, Math.round(7 * scaleUnit));
+    const reserveTextH = hasAnySub ? Math.max(92, Math.round(bodyH * 0.34)) : Math.max(76, Math.round(bodyH * 0.28));
+    const cardH = clamp(
+      Math.round(Math.min(bodyH - textGap - reserveTextH, colW * 1.24)),
+      88,
+      Math.round(bodyH * 0.66)
+    );
+    const cardY = bodyY + Math.max(0, Math.round((bodyH - (cardH + textGap + reserveTextH)) * 0.35));
+
     const rawLabelFont = clamp(
-      Math.round(Math.min(colW * 0.18, 21 * scaleUnit, titleSpec.fontSize * 0.82)),
-      22,
-      72
+      Math.round(Math.max(26, Math.min(colW * 0.21, 24 * scaleUnit, titleSpec.fontSize * 0.86))),
+      26,
+      78
     );
     const rawSubFont = clamp(
-      Math.round(Math.min(colW * 0.135, 14.5 * scaleUnit)),
-      18,
-      44
+      Math.round(Math.max(19, Math.min(colW * 0.145, 16 * scaleUnit))),
+      19,
+      46
     );
 
     [leftSlot, rightSlot].forEach((slot, idx) => {
@@ -1632,35 +1539,35 @@ function computeBaseMotionExplainerSceneLayout(
       const centerColX = Math.round(cxCard + colW / 2);
       const hasSub = Boolean(slot.sublabel);
       const isLarge = slotWantsLargeMedia(slot);
-      const useWideMedia = isLarge;
-      const cardPadY = Math.max(12, Math.round(colH * 0.04));
-      const mediaZoneH = Math.max(66, Math.round(colH * (hasSub ? 0.48 : 0.55)));
-      const maxIconH = Math.max(40, mediaZoneH - 22);
-      const maxIconW = Math.max(40, colW - 28);
-      const iconSize = clamp(Math.round(Math.min(maxIconW * 0.86, maxIconH)), 48, 460);
-      const snappedComp = useWideMedia
-        ? fitToStandardAiMediaSize(Math.round(colW * 0.88), maxIconH, true)
-        : { w: iconSize, h: iconSize };
-      const mediaW = snappedComp.w;
-      const mediaH = snappedComp.h;
-      const iconCy = Math.round(bodyY + cardPadY + mediaZoneH / 2);
-      const textZoneTop = bodyY + cardPadY + mediaZoneH + 10;
-      const textZoneH = Math.max(40, bodyY + colH - cardPadY - textZoneTop);
-      const labelMaxH = hasSub ? Math.round(textZoneH * 0.62) : textZoneH;
-      const labelCy = Math.round(textZoneTop + labelMaxH * 0.5);
-      const subMaxH = hasSub ? Math.max(20, Math.round(textZoneH * 0.30)) : 0;
-      const subCy = Math.round(textZoneTop + textZoneH - subMaxH * 0.5);
+      const cardRect = {
+        x: cxCard,
+        y: cardY,
+        w: colW,
+        h: cardH,
+        r: clamp(Math.round(Math.min(colW, cardH) * 0.12), 16, 34),
+      };
+      const iconSize = clamp(Math.round(Math.min(colW, cardH) * 0.88), 54, 480);
+      const iconCy = Math.round(cardY + cardH / 2);
+      const textZoneTop = cardY + cardH + textGap;
+      const textZoneH = Math.max(54, bodyY + bodyH - textZoneTop);
+      const labelMaxH = hasSub ? Math.round(textZoneH * 0.64) : textZoneH;
+      const labelCy = hasSub
+        ? Math.round(textZoneTop + labelMaxH * 0.5)
+        : Math.round(textZoneTop + Math.min(textZoneH * 0.48, rawLabelFont * 1.45));
+      const subMaxH = hasSub ? Math.max(24, Math.round(textZoneH * 0.30)) : 0;
+      const subCy = Math.round(textZoneTop + labelMaxH + subMaxH * 0.5);
+      const outsideW = Math.max(100, Math.round(colW + gapW * 0.38));
 
       const labelPos = finalizeTextSpec(
         {
           x: centerColX,
           y: labelCy,
-          maxW: Math.max(96, colW - 26),
-          fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 22, 80),
+          maxW: outsideW,
+          fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 24, 82),
           align: 'center',
         },
         slot.label,
-        2,
+        hasSub ? 2 : 3,
         labelMaxH
       );
 
@@ -1669,7 +1576,7 @@ function computeBaseMotionExplainerSceneLayout(
             {
               x: centerColX,
               y: subCy,
-              maxW: Math.max(96, colW - 26),
+              maxW: outsideW,
               fontSize: rawSubFont,
               align: 'center',
             },
@@ -1682,27 +1589,21 @@ function computeBaseMotionExplainerSceneLayout(
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: cxCard,
-          y: bodyY,
-          w: colW,
-          h: colH,
-          r: clamp(Math.round(colW * 0.08), 18, 36),
-        },
+        cardRect,
         iconPos: {
           cx: centerColX,
           cy: iconCy,
           sizePx: iconSize,
-          widthPx: useWideMedia ? mediaW : iconSize,
-          heightPx: useWideMedia ? mediaH : iconSize,
+          widthPx: isLarge ? colW : iconSize,
+          heightPx: isLarge ? cardH : iconSize,
         },
         iconId: sanitizeExplainerIconId(
           slot.iconId || (idx === 0 ? 'cross_red' : 'check_green')
         ),
-        mediaFrame: buildStandardSlotMediaFrame(slot, centerColX, iconCy, (useWideMedia ? mediaW : iconSize) + 12, (useWideMedia ? mediaH : iconSize) + 12, isLarge),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos,
         sublabelPos,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.45),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -1710,9 +1611,9 @@ function computeBaseMotionExplainerSceneLayout(
       id: 'vs_center',
       iconId: 'vs_badge',
       cx: Math.round(innerX + colW + gapW / 2),
-      cy: Math.round(bodyY + colH * 0.42),
+      cy: Math.round(cardY + cardH / 2),
       sizePx: vsSize,
-      revealAtSec: sceneStart + 0.15,
+      revealAtSec: sceneStart,
     });
 
     return {
@@ -1727,17 +1628,26 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 4B. BEFORE / AFTER TEMPLATE (Split Transition with Dashed Flow Arrow)
+  // 4B. BEFORE / AFTER TEMPLATE (Split Transition with Full Cards + Outside Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'before_after') {
     const leftSlot = rawSlots[0];
     const rightSlot = rawSlots[1];
-    const arrowSize = clamp(Math.round(60 * scaleUnit), 68, 200);
+    const arrowSize = clamp(Math.round(54 * scaleUnit), 58, 160);
     const gapW = Math.max(arrowSize + 20, Math.round(innerW * 0.11));
     const colW = Math.max(120, Math.floor((innerW - gapW) / 2));
-    const colH = bodyH;
-    const rawLabelFont = clamp(Math.round(Math.min(colW * 0.19, 23 * scaleUnit)), 24, 76);
-    const rawSubFont = clamp(Math.round(Math.min(colW * 0.14, 16 * scaleUnit)), 18, 52);
+    const hasAnySub = [leftSlot, rightSlot].some((s) => Boolean(s?.sublabel?.trim()));
+    const textGap = Math.max(12, Math.round(7 * scaleUnit));
+    const reserveTextH = hasAnySub ? Math.max(92, Math.round(bodyH * 0.34)) : Math.max(76, Math.round(bodyH * 0.28));
+    const cardH = clamp(
+      Math.round(Math.min(bodyH - textGap - reserveTextH, colW * 1.24)),
+      88,
+      Math.round(bodyH * 0.66)
+    );
+    const cardY = bodyY + Math.max(0, Math.round((bodyH - (cardH + textGap + reserveTextH)) * 0.35));
+
+    const rawLabelFont = clamp(Math.round(Math.max(26, Math.min(colW * 0.21, 25 * scaleUnit))), 26, 80);
+    const rawSubFont = clamp(Math.round(Math.max(19, Math.min(colW * 0.15, 16.5 * scaleUnit))), 19, 50);
 
     [leftSlot, rightSlot].forEach((slot, idx) => {
       if (!slot) return;
@@ -1745,35 +1655,35 @@ function computeBaseMotionExplainerSceneLayout(
       const centerColX = Math.round(cxCard + colW / 2);
       const hasSub = Boolean(slot.sublabel);
       const isLarge = slotWantsLargeMedia(slot);
-      const useWideMedia = isLarge;
-      const cardPadY = Math.max(12, Math.round(colH * 0.04));
-      const mediaZoneH = Math.max(66, Math.round(colH * (hasSub ? 0.48 : 0.55)));
-      const maxIconH = Math.max(40, mediaZoneH - 22);
-      const maxIconW = Math.max(40, colW - 28);
-      const iconSize = clamp(Math.round(Math.min(maxIconW * 0.86, maxIconH)), 48, 460);
-      const snappedBA = useWideMedia
-        ? fitToStandardAiMediaSize(Math.round(colW * 0.88), maxIconH, true)
-        : { w: iconSize, h: iconSize };
-      const mediaW = snappedBA.w;
-      const mediaH = snappedBA.h;
-      const iconCy = Math.round(bodyY + cardPadY + mediaZoneH / 2);
-      const textZoneTop = bodyY + cardPadY + mediaZoneH + 10;
-      const textZoneH = Math.max(40, bodyY + colH - cardPadY - textZoneTop);
-      const labelMaxH = hasSub ? Math.round(textZoneH * 0.62) : textZoneH;
-      const labelCy = Math.round(textZoneTop + labelMaxH * 0.5);
-      const subMaxH = hasSub ? Math.max(20, Math.round(textZoneH * 0.30)) : 0;
-      const subCy = Math.round(textZoneTop + textZoneH - subMaxH * 0.5);
+      const cardRect = {
+        x: cxCard,
+        y: cardY,
+        w: colW,
+        h: cardH,
+        r: clamp(Math.round(Math.min(colW, cardH) * 0.12), 16, 34),
+      };
+      const iconSize = clamp(Math.round(Math.min(colW, cardH) * 0.88), 54, 480);
+      const iconCy = Math.round(cardY + cardH / 2);
+      const textZoneTop = cardY + cardH + textGap;
+      const textZoneH = Math.max(54, bodyY + bodyH - textZoneTop);
+      const labelMaxH = hasSub ? Math.round(textZoneH * 0.64) : textZoneH;
+      const labelCy = hasSub
+        ? Math.round(textZoneTop + labelMaxH * 0.5)
+        : Math.round(textZoneTop + Math.min(textZoneH * 0.48, rawLabelFont * 1.45));
+      const subMaxH = hasSub ? Math.max(24, Math.round(textZoneH * 0.30)) : 0;
+      const subCy = Math.round(textZoneTop + labelMaxH + subMaxH * 0.5);
+      const outsideW = Math.max(100, Math.round(colW + gapW * 0.38));
 
       const labelPos = finalizeTextSpec(
         {
           x: centerColX,
           y: labelCy,
-          maxW: Math.max(96, colW - 26),
-          fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 24, 84),
+          maxW: outsideW,
+          fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 26, 86),
           align: 'center',
         },
         slot.label,
-        2,
+        hasSub ? 2 : 3,
         labelMaxH
       );
 
@@ -1782,7 +1692,7 @@ function computeBaseMotionExplainerSceneLayout(
             {
               x: centerColX,
               y: subCy,
-              maxW: Math.max(96, colW - 26),
+              maxW: outsideW,
               fontSize: rawSubFont,
               align: 'center',
             },
@@ -1795,27 +1705,21 @@ function computeBaseMotionExplainerSceneLayout(
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: cxCard,
-          y: bodyY,
-          w: colW,
-          h: colH,
-          r: clamp(Math.round(colW * 0.08), 18, 36),
-        },
+        cardRect,
         iconPos: {
           cx: centerColX,
           cy: iconCy,
           sizePx: iconSize,
-          widthPx: useWideMedia ? mediaW : iconSize,
-          heightPx: useWideMedia ? mediaH : iconSize,
+          widthPx: isLarge ? colW : iconSize,
+          heightPx: isLarge ? cardH : iconSize,
         },
         iconId: sanitizeExplainerIconId(
           slot.iconId || (idx === 0 ? 'svg_warning_stop' : 'svg_green_check_pro')
         ),
-        mediaFrame: buildStandardSlotMediaFrame(slot, centerColX, iconCy, (useWideMedia ? mediaW : iconSize) + 12, (useWideMedia ? mediaH : iconSize) + 12, isLarge),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos,
         sublabelPos,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.45),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -1823,9 +1727,9 @@ function computeBaseMotionExplainerSceneLayout(
       id: 'ba_flow',
       iconId: 'svg_arrow_dashed_flow',
       cx: Math.round(innerX + colW + gapW / 2),
-      cy: Math.round(bodyY + colH * 0.44),
+      cy: Math.round(cardY + cardH / 2),
       sizePx: arrowSize,
-      revealAtSec: sceneStart + 0.18,
+      revealAtSec: sceneStart,
     });
 
     return {
@@ -1841,7 +1745,7 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 4C. MATRIX 2x2 QUADRANT TEMPLATE (Claude-style 2x2 Diagram Grid)
+  // 4C. MATRIX 2x2 QUADRANT TEMPLATE (Full Visual Cards + Big Outside Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'matrix_2x2') {
     const qSlots = rawSlots.slice(0, 4);
@@ -1864,9 +1768,9 @@ function computeBaseMotionExplainerSceneLayout(
 
     const isHorizontalCell = cellH < cellW * 0.56;
     const rawLabelFont = clamp(
-      Math.round(Math.min(cellW * 0.16, cellH * 0.25, 21 * scaleUnit)),
-      20,
-      66
+      Math.round(Math.max(24, Math.min(cellW * 0.19, cellH * 0.28, 22 * scaleUnit))),
+      24,
+      70
     );
 
     qSlots.forEach((slot, idx) => {
@@ -1875,94 +1779,100 @@ function computeBaseMotionExplainerSceneLayout(
       const cxCard = innerX + col * (cellW + gapW);
       const cyCard = bodyY + row * (cellH + gapH);
       const isLarge = slotWantsLargeMedia(slot);
-      const useWideMedia = isLarge;
 
       if (isHorizontalCell) {
-        const maxCellIconH = Math.max(32, cellH - 22);
-        const iconSize = clamp(
-          Math.round(Math.min(maxCellIconH, 108 * scaleUnit, cellW * 0.34)),
-          Math.min(44, maxCellIconH),
-          Math.min(360, maxCellIconH)
-        );
-        const snappedMatH = useWideMedia
-          ? fitToStandardAiMediaSize(Math.round(cellW * 0.44), Math.max(iconSize, cellH - 18), true)
-          : { w: iconSize, h: iconSize };
-        const mediaW = snappedMatH.w;
-        const mediaH = snappedMatH.h;
-        const iconCx = cxCard + Math.round(mediaW * 0.54) + 12;
-        const iconCy = Math.round(cyCard + cellH / 2);
-        const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(18, Math.round(10 * scaleUnit));
-        const maxTxtW = Math.max(80, cxCard + cellW - textX - 12);
+        const mediaH = Math.max(48, cellH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.18), mediaH, Math.round(cellW * 0.44))
+          : clamp(mediaH, 48, Math.round(cellW * 0.40));
+        const cardRect = {
+          x: cxCard,
+          y: cyCard,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.16), 14, 30),
+        };
+        const iconCx = Math.round(cxCard + mediaW / 2);
+        const iconCy = Math.round(cyCard + mediaH / 2);
+        const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 420);
+        const textX = cxCard + mediaW + Math.max(16, Math.round(9 * scaleUnit));
+        const maxTxtW = Math.max(88, cxCard + cellW - textX - 2);
 
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: cxCard,
-            y: cyCard,
-            w: cellW,
-            h: cellH,
-            r: clamp(Math.round(Math.min(cellW, cellH) * 0.14), 16, 32),
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: iconCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? mediaW : iconSize,
+            heightPx: isLarge ? mediaH : iconSize,
           },
-          iconPos: { cx: iconCx, cy: iconCy, sizePx: iconSize, widthPx: mediaW, heightPx: mediaH },
           iconId: sanitizeExplainerIconId(slot.iconId || 'svg_matrix_2x2'),
-          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, iconCy, mediaW + 12, mediaH + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
               y: iconCy,
               maxW: maxTxtW,
-              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 18, 72),
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 22, 74),
               align: 'left',
             },
             slot.label,
             2,
-            Math.max(26, cellH - 14)
+            Math.max(28, cellH)
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.38),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       } else {
-        const cardPadY = Math.max(10, Math.round(cellH * 0.04));
-        const mediaZoneH = Math.max(52, Math.round(cellH * 0.52));
-        const maxIconH = Math.max(32, mediaZoneH - 20);
-        const maxIconW = Math.max(32, cellW - 24);
-        const iconSize = clamp(Math.round(Math.min(maxIconW * 0.84, maxIconH)), Math.min(44, maxIconH), 360);
-        const snappedMatV = useWideMedia
-          ? fitToStandardAiMediaSize(Math.round(cellW * 0.86), maxIconH, true)
-          : { w: iconSize, h: iconSize };
-        const mediaW = snappedMatV.w;
-        const mediaH = snappedMatV.h;
+        const textGap = Math.max(10, Math.round(5 * scaleUnit));
+        const reserveTextH = Math.max(66, Math.round(cellH * 0.34));
+        const cardH = clamp(
+          Math.round(Math.min(cellH - textGap - reserveTextH, cellW * 1.05)),
+          64,
+          Math.round(cellH * 0.66)
+        );
+        const cardRect = {
+          x: cxCard,
+          y: cyCard,
+          w: cellW,
+          h: cardH,
+          r: clamp(Math.round(Math.min(cellW, cardH) * 0.14), 14, 32),
+        };
         const iconCx = Math.round(cxCard + cellW / 2);
-        const iconCy = Math.round(cyCard + cardPadY + mediaZoneH / 2);
-        const textZoneTop = cyCard + cardPadY + mediaZoneH + 8;
-        const textZoneH = Math.max(30, cyCard + cellH - cardPadY - textZoneTop);
+        const iconCy = Math.round(cyCard + cardH / 2);
+        const iconSize = clamp(Math.round(Math.min(cellW, cardH) * 0.88), 48, 440);
+        const textZoneTop = cyCard + cardH + textGap;
+        const textZoneH = Math.max(40, cyCard + cellH - textZoneTop);
+        const labelCy = Math.round(textZoneTop + Math.min(textZoneH * 0.46, rawLabelFont * 1.4));
 
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: cxCard,
-            y: cyCard,
-            w: cellW,
-            h: cellH,
-            r: clamp(Math.round(Math.min(cellW, cellH) * 0.14), 16, 32),
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: iconCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? cellW : iconSize,
+            heightPx: isLarge ? cardH : iconSize,
           },
-          iconPos: { cx: iconCx, cy: iconCy, sizePx: iconSize, widthPx: mediaW, heightPx: mediaH },
           iconId: sanitizeExplainerIconId(slot.iconId || 'svg_matrix_2x2'),
-          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, iconCy, mediaW + 12, mediaH + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: iconCx,
-              y: Math.round(textZoneTop + textZoneH * 0.5),
-              maxW: Math.max(84, cellW - 20),
-              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 18, 72),
+              y: labelCy,
+              maxW: Math.max(96, cellW + 14),
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 24, 74),
               align: 'center',
             },
             slot.label,
-            2,
+            3,
             textZoneH
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + idx * 0.38),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       }
     });
@@ -1980,104 +1890,172 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 4D. HUB & SPOKE RADIAL MINDMAP TEMPLATE (Zero Center-Hub Overlap!)
+  // 4D. HUB & SPOKE RADIAL MINDMAP TEMPLATE (Full-Bleed Spoke Cards + Outside Text)
   // ---------------------------------------------------------------------------
   if (scene.template === 'hub_spoke') {
     const hSlots = rawSlots.slice(0, 4);
     const centerX = Math.round(innerX + innerW / 2);
     const centerY = Math.round(bodyY + bodyH / 2);
     const centerR = clamp(
-      Math.round(Math.min(innerW * (hSlots.length <= 2 ? 0.10 : 0.088), bodyH * 0.125)),
-      34,
-      92
+      Math.round(Math.min(innerW * (hSlots.length <= 2 ? 0.088 : 0.076), bodyH * 0.11)),
+      30,
+      78
     );
-    // Guarantee every spoke card clears the central hub circle horizontally by >= 18px!
-    const hubClearX = centerR + Math.max(18, Math.round(innerW * 0.024));
-    const maxNonOverlapSpokeW = Math.max(96, Math.floor(innerW / 2 - hubClearX));
+    const hubClearX = centerR + Math.max(14, Math.round(innerW * 0.02));
+    const maxNonOverlapSpokeW = Math.max(104, Math.floor(innerW / 2 - hubClearX));
     const spokeW = Math.min(
       maxNonOverlapSpokeW,
-      Math.max(100, Math.round(innerW * (hSlots.length <= 2 ? 0.36 : 0.39)))
+      Math.max(110, Math.round(innerW * (hSlots.length <= 2 ? 0.39 : 0.41)))
     );
-    const vertGap = Math.max(16, Math.round(bodyH * 0.08));
-    const spokeH =
+    const vertGap = Math.max(14, Math.round(bodyH * 0.055));
+    const slotH =
       hSlots.length > 2
-        ? Math.max(66, Math.floor((bodyH - vertGap - 12) / 2))
-        : Math.max(84, Math.round(bodyH * 0.56));
+        ? Math.max(88, Math.floor((bodyH - vertGap - 8) / 2))
+        : Math.max(110, Math.round(bodyH * 0.64));
 
     const positions =
       hSlots.length <= 2
         ? [
-            { x: innerX, y: Math.round(centerY - spokeH / 2) },
-            { x: innerX + innerW - spokeW, y: Math.round(centerY - spokeH / 2) },
+            { x: innerX, y: Math.round(centerY - slotH / 2) },
+            { x: innerX + innerW - spokeW, y: Math.round(centerY - slotH / 2) },
           ]
         : [
-            { x: innerX, y: bodyY + 6 },
-            { x: innerX + innerW - spokeW, y: bodyY + 6 },
-            { x: innerX, y: bodyY + bodyH - spokeH - 6 },
-            { x: innerX + innerW - spokeW, y: bodyY + bodyH - spokeH - 6 },
+            { x: innerX, y: bodyY + 4 },
+            { x: innerX + innerW - spokeW, y: bodyY + 4 },
+            { x: innerX, y: bodyY + bodyH - slotH - 4 },
+            { x: innerX + innerW - spokeW, y: bodyY + bodyH - slotH - 4 },
           ];
 
     const spokes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-    const maxSpokeIconH = Math.max(32, spokeH - 22);
-    const iconSize = clamp(
-      Math.round(Math.min(maxSpokeIconH, 92 * scaleUnit, spokeW * 0.34)),
-      Math.min(40, maxSpokeIconH),
-      Math.min(240, maxSpokeIconH)
-    );
-    const rawLabelFont = clamp(Math.round(Math.min(spokeH * 0.3, 19.5 * scaleUnit)), 18, 60);
+    const useVerticalCard = slotH >= spokeW * 0.72;
 
-    hSlots.forEach((slot, idx) => {
-      const pos = positions[idx] || positions[0];
-      const cardCx = Math.round(pos.x + spokeW / 2);
-      const cardCy = Math.round(pos.y + spokeH / 2);
-      // Connect spoke edge facing center so line never runs under text
-      const edgeX = pos.x < centerX ? pos.x + spokeW : pos.x;
-      spokes.push({ x1: centerX, y1: centerY, x2: edgeX, y2: cardCy });
+    if (useVerticalCard) {
+      const textGap = Math.max(10, Math.round(5 * scaleUnit));
+      const reserveTextH = Math.max(68, Math.round(slotH * 0.35));
+      const cardH = clamp(
+        Math.round(Math.min(slotH - textGap - reserveTextH, spokeW * 1.06)),
+        74,
+        Math.round(slotH * 0.66)
+      );
+      const rawLabelFont = clamp(
+        Math.round(Math.max(26, Math.min(spokeW * 0.18, 22 * scaleUnit))),
+        26,
+        66
+      );
 
-      const isLarge = slotWantsLargeMedia(slot);
-      const snappedHub = isLarge
-        ? fitToStandardAiMediaSize(Math.round(spokeW * 0.42), Math.max(iconSize, spokeH - 18), true)
-        : { w: iconSize, h: iconSize };
-      const mediaW = snappedHub.w;
-      const mediaH = snappedHub.h;
-      const iconCx = pos.x + Math.round(mediaW * 0.54) + 10;
-      const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(16, Math.round(9 * scaleUnit));
-      const maxTxtW = Math.max(76, pos.x + spokeW - textX - 10);
+      hSlots.forEach((slot, idx) => {
+        const pos = positions[idx] || positions[0];
+        const cardX = pos.x;
+        const cardY = pos.y;
+        const cardCx = Math.round(cardX + spokeW / 2);
+        const cardCy = Math.round(cardY + cardH / 2);
+        const edgeX = cardX < centerX ? cardX + spokeW : cardX;
+        spokes.push({ x1: centerX, y1: centerY, x2: edgeX, y2: cardCy });
 
-      computedSlots.push({
-        slotIndex: idx,
-        slot,
-        cardRect: {
-          x: pos.x,
-          y: pos.y,
+        const isLarge = slotWantsLargeMedia(slot);
+        const cardRect = {
+          x: cardX,
+          y: cardY,
           w: spokeW,
-          h: spokeH,
-          r: clamp(Math.round(spokeH * 0.18), 16, 30),
-        },
-        iconPos: {
-          cx: iconCx,
-          cy: cardCy,
-          sizePx: iconSize,
-          widthPx: mediaW,
-          heightPx: mediaH,
-        },
-        iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
-        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cardCy, mediaW + 12, mediaH + 12, isLarge),
-        labelPos: finalizeTextSpec(
-          {
-            x: textX,
-            y: cardCy,
-            maxW: maxTxtW,
-            fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 18, 66),
-            align: 'left',
+          h: cardH,
+          r: clamp(Math.round(Math.min(spokeW, cardH) * 0.14), 14, 30),
+        };
+        const iconSize = clamp(Math.round(Math.min(spokeW, cardH) * 0.88), 52, 420);
+        const textZoneTop = cardY + cardH + textGap;
+        const textZoneH = Math.max(44, pos.y + slotH - textZoneTop);
+        const labelCy = Math.round(textZoneTop + Math.min(textZoneH * 0.46, rawLabelFont * 1.45));
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect,
+          iconPos: {
+            cx: cardCx,
+            cy: cardCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? spokeW : iconSize,
+            heightPx: isLarge ? cardH : iconSize,
           },
-          slot.label,
-          2,
-          Math.max(24, spokeH - 14)
-        ),
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.18 + idx * 0.35),
+          iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: cardCx,
+              y: labelCy,
+              maxW: Math.max(100, spokeW + 24),
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 26, 68),
+              align: 'center',
+            },
+            slot.label,
+            3,
+            textZoneH
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
+        });
       });
-    });
+    } else {
+      const rawLabelFont = clamp(
+        Math.round(Math.max(24, Math.min(slotH * 0.34, 21.5 * scaleUnit))),
+        24,
+        66
+      );
+
+      hSlots.forEach((slot, idx) => {
+        const pos = positions[idx] || positions[0];
+        const isLeftColumn = pos.x < centerX;
+        const isLarge = slotWantsLargeMedia(slot);
+        const mediaH = Math.max(54, slotH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(spokeW * 0.44))
+          : clamp(mediaH, 54, Math.round(spokeW * 0.40));
+        const cardX = isLeftColumn ? pos.x + spokeW - mediaW : pos.x;
+        const cardY = pos.y;
+        const cardCx = Math.round(cardX + mediaW / 2);
+        const cardCy = Math.round(cardY + mediaH / 2);
+        const edgeX = isLeftColumn ? cardX + mediaW : cardX;
+        spokes.push({ x1: centerX, y1: centerY, x2: edgeX, y2: cardCy });
+
+        const cardRect = {
+          x: cardX,
+          y: cardY,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.16), 14, 30),
+        };
+        const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 46, 380);
+        const textGap = Math.max(14, Math.round(8 * scaleUnit));
+        const maxTxtW = Math.max(90, spokeW - mediaW - textGap);
+        const textX = isLeftColumn ? cardX - textGap : cardX + mediaW + textGap;
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect,
+          iconPos: {
+            cx: cardCx,
+            cy: cardCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? mediaW : iconSize,
+            heightPx: isLarge ? mediaH : iconSize,
+          },
+          iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: textX,
+              y: cardCy,
+              maxW: maxTxtW,
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 24, 68),
+              align: isLeftColumn ? 'right' : 'left',
+            },
+            slot.label,
+            2,
+            Math.max(28, slotH)
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
+        });
+      });
+    }
 
     connectors.push({
       id: 'hub_center',
@@ -2109,9 +2087,9 @@ function computeBaseMotionExplainerSceneLayout(
     const pct = clamp(Number(scene.statPercent ?? 82), 5, 100);
     const sideBySide = resolvedAspect === '16:9' || (!isNarrowBox && innerW > bodyH * 1.28);
     const subSlots = rawSlots.slice(0, 2);
-    const showStackedChips = !sideBySide && subSlots.length > 0 && bodyH >= 250;
+    const showStackedChips = !sideBySide && subSlots.length > 0;
     const stackedRemH = showStackedChips
-      ? clamp(Math.round(bodyH * 0.30), 66, 128)
+      ? clamp(Math.round(bodyH * 0.34), 76, 230)
       : 0;
     const stackedChipGap = showStackedChips ? Math.max(12, Math.round(7 * scaleUnit)) : 0;
 
@@ -2138,7 +2116,7 @@ function computeBaseMotionExplainerSceneLayout(
       ? Math.round(bodyY + (bodyH - labelReserveH) * 0.5)
       : bodyY + outerR + 6;
 
-    const metricLblText = scene.statLabel || rawSlots[0]?.label || scene.title;
+    const metricLblText = scene.statLabel || '';
     const pctFont = clamp(Math.round(outerR * 0.46), 24, 90);
 
     donutGauge = {
@@ -2169,7 +2147,7 @@ function computeBaseMotionExplainerSceneLayout(
         fittedText: `${pct}%`,
         fittedLines: [`${pct}%`],
       },
-      revealAtSec: sceneStart + 0.16,
+      revealAtSec: sceneStart,
     };
 
     if (subSlots.length > 0) {
@@ -2178,100 +2156,108 @@ function computeBaseMotionExplainerSceneLayout(
         const listW = Math.max(120, innerX + innerW - listX);
         const gapY = Math.max(12, Math.round(6 * scaleUnit));
         const rowH = Math.max(62, Math.floor((bodyH - gapY * (subSlots.length - 1)) / subSlots.length));
-        const maxChipIcon = Math.max(32, rowH - 22);
-        const chipIconSize = clamp(Math.round(Math.min(maxChipIcon, 108 * scaleUnit, listW * 0.36)), Math.min(40, maxChipIcon), Math.min(310, maxChipIcon));
-        const rawChipFont = clamp(Math.round(Math.min(rowH * 0.34, 21 * scaleUnit)), 20, 64);
+        const rawChipFont = clamp(Math.round(Math.max(24, Math.min(rowH * 0.40, 22 * scaleUnit))), 24, 70);
 
         subSlots.forEach((slot, idx) => {
           const ry = bodyY + idx * (rowH + gapY);
           const isLarge = slotWantsLargeMedia(slot);
-          const snappedDonutR = isLarge
-            ? fitToStandardAiMediaSize(Math.round(listW * 0.44), Math.max(chipIconSize, rowH - 18), true)
-            : { w: chipIconSize, h: chipIconSize };
-          const mediaW = snappedDonutR.w;
-          const mediaH = snappedDonutR.h;
-          const iconCx = listX + Math.round(mediaW * 0.54) + 10;
-          const cyCard = Math.round(ry + rowH / 2);
-          const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(18, Math.round(10 * scaleUnit));
+          const mediaH = Math.max(50, rowH);
+          const mediaW = isLarge
+            ? clamp(Math.round(mediaH * 1.18), mediaH, Math.round(listW * 0.44))
+            : clamp(mediaH, 50, Math.round(listW * 0.38));
+          const cardRect = {
+            x: listX,
+            y: ry,
+            w: mediaW,
+            h: mediaH,
+            r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 30),
+          };
+          const iconCx = Math.round(listX + mediaW / 2);
+          const cyCard = Math.round(ry + mediaH / 2);
+          const chipIconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 380);
+          const textX = listX + mediaW + Math.max(16, Math.round(10 * scaleUnit));
           computedSlots.push({
             slotIndex: idx,
             slot,
-            cardRect: {
-              x: listX,
-              y: ry,
-              w: listW,
-              h: rowH,
-              r: clamp(Math.round(rowH * 0.2), 16, 32),
+            cardRect,
+            iconPos: {
+              cx: iconCx,
+              cy: cyCard,
+              sizePx: chipIconSize,
+              widthPx: isLarge ? mediaW : chipIconSize,
+              heightPx: isLarge ? mediaH : chipIconSize,
             },
-            iconPos: { cx: iconCx, cy: cyCard, sizePx: chipIconSize, widthPx: mediaW, heightPx: mediaH },
             iconId: sanitizeExplainerIconId(slot.iconId),
-            mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, mediaW + 12, mediaH + 12, isLarge),
+            mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
             labelPos: finalizeTextSpec(
               {
                 x: textX,
                 y: cyCard,
-                maxW: Math.max(90, listX + listW - textX - 12),
-                fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 20, 70),
+                maxW: Math.max(96, listX + listW - textX - 2),
+                fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 24, 72),
                 align: 'left',
               },
               slot.label,
               2,
-              Math.max(24, rowH - 12)
+              Math.max(28, rowH)
             ),
-            revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.4),
+            revealAtSec: Number(slot.revealAtSec ?? sceneStart),
           });
         });
       } else if (showStackedChips) {
         const remTop = donutGauge.labelPos.y + Math.round(lblFont * 0.72) + stackedChipGap;
         const availRemH = y + h - padY - remTop;
-        if (availRemH >= 56) {
-          const remH = availRemH;
-          const gapW = Math.max(14, Math.round(6 * scaleUnit));
-          const chipW = Math.floor((innerW - gapW * (subSlots.length - 1)) / subSlots.length);
-          const maxChipIcon = Math.max(32, remH - 22);
-          const chipIconSize = clamp(Math.round(Math.min(maxChipIcon, 100 * scaleUnit, chipW * 0.36)), Math.min(36, maxChipIcon), Math.min(280, maxChipIcon));
-          const rawChipFont = clamp(Math.round(Math.min(remH * 0.36, 19.5 * scaleUnit)), 18, 60);
+        const remH = Math.max(54, availRemH);
+        const gapW = Math.max(14, Math.round(6 * scaleUnit));
+        const chipW = Math.floor((innerW - gapW * (subSlots.length - 1)) / subSlots.length);
+        const rawChipFont = clamp(Math.round(Math.max(22, Math.min(remH * 0.42, 21 * scaleUnit))), 22, 68);
 
-          subSlots.forEach((slot, idx) => {
-            const cxCard = innerX + idx * (chipW + gapW);
-            const isLarge = slotWantsLargeMedia(slot);
-            const snappedDonutB = isLarge
-              ? fitToStandardAiMediaSize(Math.round(chipW * 0.44), Math.max(chipIconSize, remH - 18), true)
-              : { w: chipIconSize, h: chipIconSize };
-            const mediaW = snappedDonutB.w;
-            const mediaH = snappedDonutB.h;
-            const iconCx = cxCard + Math.round(mediaW * 0.54) + 10;
-            const cyCard = Math.round(remTop + remH / 2);
-            const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(16, Math.round(9 * scaleUnit));
-            computedSlots.push({
-              slotIndex: idx,
-              slot,
-              cardRect: {
-                x: cxCard,
-                y: remTop,
-                w: chipW,
-                h: remH,
-                r: clamp(Math.round(remH * 0.2), 16, 30),
+        subSlots.forEach((slot, idx) => {
+          const cxCard = innerX + idx * (chipW + gapW);
+          const isLarge = slotWantsLargeMedia(slot);
+          const mediaH = Math.max(48, remH);
+          const mediaW = isLarge
+            ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(chipW * 0.44))
+            : clamp(mediaH, 48, Math.round(chipW * 0.40));
+          const cardRect = {
+            x: cxCard,
+            y: remTop,
+            w: mediaW,
+            h: mediaH,
+            r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 30),
+          };
+          const iconCx = Math.round(cxCard + mediaW / 2);
+          const cyCard = Math.round(remTop + mediaH / 2);
+          const chipIconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 42, 360);
+          const textX = cxCard + mediaW + Math.max(14, Math.round(8 * scaleUnit));
+          computedSlots.push({
+            slotIndex: idx,
+            slot,
+            cardRect,
+            iconPos: {
+              cx: iconCx,
+              cy: cyCard,
+              sizePx: chipIconSize,
+              widthPx: isLarge ? mediaW : chipIconSize,
+              heightPx: isLarge ? mediaH : chipIconSize,
+            },
+            iconId: sanitizeExplainerIconId(slot.iconId),
+            mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+            labelPos: finalizeTextSpec(
+              {
+                x: textX,
+                y: cyCard,
+                maxW: Math.max(90, cxCard + chipW - textX - 2),
+                fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 22, 70),
+                align: 'left',
               },
-              iconPos: { cx: iconCx, cy: cyCard, sizePx: chipIconSize, widthPx: mediaW, heightPx: mediaH },
-              iconId: sanitizeExplainerIconId(slot.iconId),
-              mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, mediaW + 12, mediaH + 12, isLarge),
-              labelPos: finalizeTextSpec(
-                {
-                  x: textX,
-                  y: cyCard,
-                  maxW: Math.max(85, cxCard + chipW - textX - 12),
-                  fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 18, 66),
-                  align: 'left',
-                },
-                slot.label,
-                2,
-                Math.max(24, remH - 12)
-              ),
-              revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.4),
-            });
+              slot.label,
+              2,
+              Math.max(26, remH)
+            ),
+            revealAtSec: Number(slot.revealAtSec ?? sceneStart),
           });
-        }
+        });
       }
     }
 
@@ -2288,7 +2274,7 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6. STAT HIGHLIGHT TEMPLATE (Metric Bar + Supporting Chips)
+  // 6. STAT HIGHLIGHT TEMPLATE (Metric Bar + Full-Bleed Supporting Chips)
   // ---------------------------------------------------------------------------
   if (scene.template === 'stat_highlight') {
     const pct = clamp(Number(scene.statPercent ?? 78), 8, 100);
@@ -2298,7 +2284,7 @@ function computeBaseMotionExplainerSceneLayout(
     const pctFont = clamp(Math.round(36 * scaleUnit), 36, 120);
     const rawStatLabelFont = clamp(Math.round(23 * scaleUnit), 26, 76);
 
-    const metricLblText = scene.statLabel || rawSlots[0]?.label || scene.title;
+    const metricLblText = scene.statLabel || '';
     const statLabelPos = finalizeTextSpec(
       {
         x: innerX,
@@ -2330,65 +2316,66 @@ function computeBaseMotionExplainerSceneLayout(
         fittedText: `${pct}%`,
         fittedLines: [`${pct}%`],
       },
-      revealAtSec: sceneStart + 0.18,
+      revealAtSec: sceneStart,
     };
 
     const subSlots = rawSlots.slice(0, 2);
     const remTop = barY + barH + Math.max(16, Math.round(10 * scaleUnit));
     const availRemH = y + h - padY - remTop;
-    if (subSlots.length > 0 && !isCompactBox && availRemH >= 60) {
-      const remH = availRemH;
+    if (subSlots.length > 0) {
+      const remH = Math.max(54, availRemH);
       const gapW = Math.max(14, Math.round(6 * scaleUnit));
       const chipW = Math.floor((innerW - gapW * (subSlots.length - 1)) / subSlots.length);
-      const maxChipIcon = Math.max(32, remH - 22);
-      const chipIconSize = clamp(
-        Math.round(Math.min(maxChipIcon, 112 * scaleUnit, chipW * 0.38)),
-        Math.min(40, maxChipIcon),
-        Math.min(340, maxChipIcon)
-      );
       const rawChipFont = clamp(
-        Math.round(Math.min(remH * 0.36, 20 * scaleUnit)),
-        20,
-        64
+        Math.round(Math.max(24, Math.min(remH * 0.42, 22 * scaleUnit))),
+        24,
+        70
       );
 
       subSlots.forEach((slot, idx) => {
         const cxCard = innerX + idx * (chipW + gapW);
         const isLarge = slotWantsLargeMedia(slot);
-        const snappedStat = isLarge
-          ? fitToStandardAiMediaSize(Math.round(chipW * 0.44), Math.max(chipIconSize, remH - 18), true)
-          : { w: chipIconSize, h: chipIconSize };
-        const mediaW = snappedStat.w;
-        const mediaH = snappedStat.h;
-        const iconCx = cxCard + Math.round(mediaW * 0.54) + 10;
-        const cyCard = Math.round(remTop + remH / 2);
-        const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(16, Math.round(9 * scaleUnit));
+        const mediaH = Math.max(48, remH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(chipW * 0.44))
+          : clamp(mediaH, 48, Math.round(chipW * 0.40));
+        const cardRect = {
+          x: cxCard,
+          y: remTop,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 30),
+        };
+        const iconCx = Math.round(cxCard + mediaW / 2);
+        const cyCard = Math.round(remTop + mediaH / 2);
+        const chipIconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 380);
+        const textX = cxCard + mediaW + Math.max(14, Math.round(9 * scaleUnit));
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: cxCard,
-            y: remTop,
-            w: chipW,
-            h: remH,
-            r: clamp(Math.round(remH * 0.2), 16, 32),
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: cyCard,
+            sizePx: chipIconSize,
+            widthPx: isLarge ? mediaW : chipIconSize,
+            heightPx: isLarge ? mediaH : chipIconSize,
           },
-          iconPos: { cx: iconCx, cy: cyCard, sizePx: chipIconSize, widthPx: mediaW, heightPx: mediaH },
           iconId: sanitizeExplainerIconId(slot.iconId),
-          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, mediaW + 12, mediaH + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
               y: cyCard,
-              maxW: Math.max(90, cxCard + chipW - textX - 14),
-              fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 20, 70),
+              maxW: Math.max(96, cxCard + chipW - textX - 2),
+              fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 24, 72),
               align: 'left',
             },
             slot.label,
             2,
-            Math.max(24, remH - 12)
+            Math.max(26, remH)
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       });
     }
@@ -2424,48 +2411,56 @@ function computeBaseMotionExplainerSceneLayout(
     };
 
     const hasAuthorSlot = rawSlots.length > 0;
-    const authorCardH = hasAuthorSlot ? clamp(Math.round(42 * scaleUnit), 46, 86) : 0;
-    const authorCardW = hasAuthorSlot ? clamp(Math.round(innerW * 0.68), 180, 440) : 0;
+    const authorCardH = hasAuthorSlot ? clamp(Math.round(52 * scaleUnit), 64, Math.min(180, Math.round(bodyH * 0.28))) : 0;
+    const authorCardW = hasAuthorSlot ? clamp(Math.round(innerW * 0.90), 200, 860) : 0;
 
     if (hasAuthorSlot) {
       const aSlot = rawSlots[0];
       const cxCard = innerX + Math.round((innerW - authorCardW) / 2);
       const ry = y + h - padY - authorCardH - Math.max(10, Math.round(6 * scaleUnit));
       const isLarge = slotWantsLargeMedia(aSlot);
-      const iconSize = clamp(Math.round(authorCardH * 0.66), 28, 64);
-      const snappedMedia = isLarge
-        ? fitToStandardAiMediaSize(Math.round(authorCardW * 0.36), authorCardH - 14, true)
-        : { w: iconSize, h: iconSize };
-      const iconCx = cxCard + Math.round(snappedMedia.w * 0.54) + 12;
-      const iconCy = Math.round(ry + authorCardH / 2);
-      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(14, Math.round(8 * scaleUnit));
+      const mediaH = Math.max(48, authorCardH);
+      const mediaW = isLarge
+        ? clamp(Math.round(mediaH * 1.18), mediaH, Math.round(authorCardW * 0.36))
+        : clamp(mediaH, 48, Math.round(authorCardW * 0.32));
+      const cardRect = {
+        x: cxCard,
+        y: ry,
+        w: mediaW,
+        h: mediaH,
+        r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.22), 14, 30),
+      };
+      const iconCx = Math.round(cxCard + mediaW / 2);
+      const iconCy = Math.round(ry + mediaH / 2);
+      const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 340);
+      const textX = cxCard + mediaW + Math.max(16, Math.round(9 * scaleUnit));
 
       computedSlots.push({
         slotIndex: 0,
         slot: aSlot,
-        cardRect: {
-          x: cxCard,
-          y: ry,
-          w: authorCardW,
-          h: authorCardH,
-          r: clamp(Math.round(authorCardH * 0.28), 16, 32),
+        cardRect,
+        iconPos: {
+          cx: iconCx,
+          cy: iconCy,
+          sizePx: iconSize,
+          widthPx: isLarge ? mediaW : iconSize,
+          heightPx: isLarge ? mediaH : iconSize,
         },
-        iconPos: { cx: iconCx, cy: iconCy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
         iconId: sanitizeExplainerIconId(aSlot.iconId || 'sparkle_stars'),
-        mediaFrame: buildStandardSlotMediaFrame(aSlot, iconCx, iconCy, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        mediaFrame: buildFullCardMediaFrame(aSlot, cardRect, isLarge),
         labelPos: finalizeTextSpec(
           {
             x: textX,
             y: iconCy,
-            maxW: Math.max(90, cxCard + authorCardW - textX - 16),
-            fontSize: clamp(Math.round(20 * scaleUnit * slotScale(aSlot)), 18, 56),
+            maxW: Math.max(96, cxCard + authorCardW - textX - 4),
+            fontSize: clamp(Math.round(Math.max(24, 23 * scaleUnit * slotScale(aSlot))), 24, 68),
             align: 'left',
           },
           aSlot.label,
-          1,
-          authorCardH - 12
+          2,
+          authorCardH
         ),
-        revealAtSec: Number(aSlot.revealAtSec ?? sceneStart + 0.4),
+        revealAtSec: Number(aSlot.revealAtSec ?? sceneStart),
       });
     }
 
@@ -2482,16 +2477,16 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6C. PROGRESSIVE STEPPER TEMPLATE (1->2->3 Sequential Spotlight Ladder)
+  // 6C. PROGRESSIVE STEPPER TEMPLATE (Full Media Cards + Big Outside Text)
   // ---------------------------------------------------------------------------
   if (scene.template === 'progressive_stepper') {
-    const stepCount = clamp(rawSlots.length, 2, 5);
-    const gapY = Math.max(10, Math.round(7 * scaleUnit));
-    const stepH = Math.max(46, Math.floor((bodyH - gapY * (stepCount - 1)) / stepCount));
+    const stepCount = clamp(rawSlots.length, 2, 6);
+    const gapY = Math.max(12, Math.round(8 * scaleUnit));
+    const stepH = Math.max(52, Math.floor((bodyH - gapY * (stepCount - 1)) / stepCount));
     const badgeR = clamp(Math.round(stepH * 0.28), 16, 28);
     const trackX = innerX + badgeR + Math.max(6, Math.round(4 * scaleUnit));
     const cardX = trackX + badgeR + Math.max(14, Math.round(8 * scaleUnit));
-    const cardW = Math.max(120, innerX + innerW - cardX);
+    const availW = Math.max(120, innerX + innerW - cardX);
 
     const stepperMeta: LayoutStepperMeta = {
       trackX,
@@ -2505,12 +2500,20 @@ function computeBaseMotionExplainerSceneLayout(
       const ry = bodyY + idx * (stepH + gapY);
       const cyCard = Math.round(ry + stepH / 2);
       const isLarge = slotWantsLargeMedia(slot);
-      const iconSize = clamp(Math.round(stepH * 0.58), 24, 76);
-      const snappedMedia = isLarge
-        ? fitToStandardAiMediaSize(Math.round(cardW * 0.32), stepH - 14, true)
-        : { w: iconSize, h: iconSize };
-      const iconCx = cardX + Math.round(snappedMedia.w * 0.54) + 12;
-      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+      const mediaH = Math.max(50, stepH);
+      const mediaW = isLarge
+        ? clamp(Math.round(mediaH * 1.18), mediaH, Math.round(availW * 0.40))
+        : clamp(mediaH, 50, Math.round(availW * 0.36));
+      const cardRect = {
+        x: cardX,
+        y: ry,
+        w: mediaW,
+        h: mediaH,
+        r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 30),
+      };
+      const iconCx = Math.round(cardX + mediaW / 2);
+      const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 420);
+      const textX = cardX + mediaW + Math.max(16, Math.round(10 * scaleUnit));
       const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
 
       stepperMeta.steps.push({
@@ -2524,43 +2527,43 @@ function computeBaseMotionExplainerSceneLayout(
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: cardX,
-          y: ry,
-          w: cardW,
-          h: stepH,
-          r: clamp(Math.round(stepH * 0.2), 14, 28),
+        cardRect,
+        iconPos: {
+          cx: iconCx,
+          cy: cyCard,
+          sizePx: iconSize,
+          widthPx: isLarge ? mediaW : iconSize,
+          heightPx: isLarge ? mediaH : iconSize,
         },
-        iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
         iconId: sanitizeExplainerIconId(slot.iconId || 'badge_check'),
-        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos: finalizeTextSpec(
           {
             x: textX,
-            y: hasSub ? Math.round(ry + stepH * 0.35) : cyCard,
-            maxW: Math.max(90, cardX + cardW - textX - 14),
-            fontSize: clamp(Math.round(Math.min(stepH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+            y: hasSub ? Math.round(ry + stepH * 0.34) : cyCard,
+            maxW: Math.max(96, cardX + availW - textX - 2),
+            fontSize: clamp(Math.round(Math.max(24, Math.min(stepH * 0.42, 23 * scaleUnit)) * slotScale(slot)), 24, 74),
             align: 'left',
           },
           slot.label,
           hasSub ? 1 : 2,
-          stepH - 10
+          stepH
         ),
         sublabelPos: hasSub
           ? finalizeTextSpec(
               {
                 x: textX,
-                y: Math.round(ry + stepH * 0.74),
-                maxW: Math.max(90, cardX + cardW - textX - 14),
-                fontSize: clamp(Math.round(Math.min(stepH * 0.22, 14 * scaleUnit)), 14, 38),
+                y: Math.round(ry + stepH * 0.75),
+                maxW: Math.max(96, cardX + availW - textX - 2),
+                fontSize: clamp(Math.round(Math.max(19, Math.min(stepH * 0.27, 15.5 * scaleUnit))), 19, 44),
                 align: 'left',
               },
               slot.sublabel!,
               1,
-              Math.round(stepH * 0.28)
+              Math.round(stepH * 0.32)
             )
           : undefined,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.45),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -2577,26 +2580,26 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6D. MIND MAP TEMPLATE (Central Concept with Radiating Branch Nodes)
+  // 6D. MIND MAP TEMPLATE (Full-Bleed Branch Cards + Big Outside Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'mind_map') {
     const branchCount = clamp(rawSlots.length, 2, 4);
     const centerX = Math.round(innerX + innerW / 2);
     const centerY = Math.round(bodyY + bodyH * 0.48);
-    const centerW = clamp(Math.round(innerW * 0.36), 140, 360);
-    const centerH = clamp(Math.round(bodyH * 0.22), 54, 130);
+    const centerW = clamp(Math.round(innerW * 0.34), 140, 400);
+    const centerH = clamp(Math.round(bodyH * 0.21), 58, 150);
 
     const centerTitleSpec = finalizeTextSpec(
       {
         x: centerX,
         y: centerY,
-        maxW: Math.round(centerW * 0.86),
-        fontSize: clamp(Math.round(Math.min(centerH * 0.34, 22 * scaleUnit)), 18, 64),
+        maxW: Math.round(centerW * 0.88),
+        fontSize: clamp(Math.round(Math.min(centerH * 0.36, 22 * scaleUnit)), 20, 64),
         align: 'center',
       },
       scene.title,
       2,
-      centerH - 12
+      centerH - 10
     );
 
     const mindMapMeta: LayoutMindMapMeta = {
@@ -2608,78 +2611,143 @@ function computeBaseMotionExplainerSceneLayout(
       branches: [],
     };
 
-    const nodeW = clamp(Math.round(innerW * 0.42), 120, 320);
-    const nodeH = clamp(Math.round(bodyH * 0.22), 48, 110);
+    const nodeW = clamp(Math.round(innerW * 0.46), 150, 440);
+    const nodeH = clamp(Math.round(bodyH * 0.32), 70, 260);
 
     const nodeCenters: Array<{ cx: number; cy: number }> = [];
     if (branchCount === 2) {
       nodeCenters.push(
-        { cx: Math.round(innerX + nodeW / 2 + 10), cy: centerY },
-        { cx: Math.round(innerX + innerW - nodeW / 2 - 10), cy: centerY }
+        { cx: Math.round(innerX + nodeW / 2), cy: centerY },
+        { cx: Math.round(innerX + innerW - nodeW / 2), cy: centerY }
       );
     } else if (branchCount === 3) {
       nodeCenters.push(
-        { cx: centerX, cy: Math.round(bodyY + nodeH / 2 + 8) },
-        { cx: Math.round(innerX + nodeW / 2 + 10), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) },
-        { cx: Math.round(innerX + innerW - nodeW / 2 - 10), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) }
+        { cx: centerX, cy: Math.round(bodyY + nodeH / 2 + 4) },
+        { cx: Math.round(innerX + nodeW / 2), cy: Math.round(bodyY + bodyH - nodeH / 2 - 4) },
+        { cx: Math.round(innerX + innerW - nodeW / 2), cy: Math.round(bodyY + bodyH - nodeH / 2 - 4) }
       );
     } else {
-      // 4 quadrants
       nodeCenters.push(
-        { cx: Math.round(innerX + nodeW / 2 + 8), cy: Math.round(bodyY + nodeH / 2 + 8) },
-        { cx: Math.round(innerX + innerW - nodeW / 2 - 8), cy: Math.round(bodyY + nodeH / 2 + 8) },
-        { cx: Math.round(innerX + nodeW / 2 + 8), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) },
-        { cx: Math.round(innerX + innerW - nodeW / 2 - 8), cy: Math.round(bodyY + bodyH - nodeH / 2 - 8) }
+        { cx: Math.round(innerX + nodeW / 2), cy: Math.round(bodyY + nodeH / 2 + 4) },
+        { cx: Math.round(innerX + innerW - nodeW / 2), cy: Math.round(bodyY + nodeH / 2 + 4) },
+        { cx: Math.round(innerX + nodeW / 2), cy: Math.round(bodyY + bodyH - nodeH / 2 - 4) },
+        { cx: Math.round(innerX + innerW - nodeW / 2), cy: Math.round(bodyY + bodyH - nodeH / 2 - 4) }
       );
     }
+
+    const useVerticalMindNode = nodeH >= nodeW * 0.72;
+    const rawMindFont = clamp(Math.round(Math.max(24, Math.min(nodeW * 0.19, 21.5 * scaleUnit))), 24, 66);
 
     rawSlots.slice(0, branchCount).forEach((slot, idx) => {
       const { cx, cy } = nodeCenters[idx];
       const rx = Math.round(cx - nodeW / 2);
       const ry = Math.round(cy - nodeH / 2);
-      const iconSize = clamp(Math.round(nodeH * 0.54), 24, 70);
       const isLarge = slotWantsLargeMedia(slot);
-      const snappedMedia = isLarge
-        ? fitToStandardAiMediaSize(Math.round(nodeW * 0.36), nodeH - 12, true)
-        : { w: iconSize, h: iconSize };
-      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 10;
-      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(10, Math.round(6 * scaleUnit));
 
-      mindMapMeta.branches.push({
-        x1: centerX,
-        y1: centerY,
-        x2: cx,
-        y2: cy,
-        slotIndex: idx,
-      });
-
-      computedSlots.push({
-        slotIndex: idx,
-        slot,
-        cardRect: {
+      if (useVerticalMindNode) {
+        const textGap = Math.max(8, Math.round(4 * scaleUnit));
+        const reserveTextH = Math.max(58, Math.round(nodeH * 0.34));
+        const cardH = clamp(Math.round(nodeH - textGap - reserveTextH), 60, Math.round(nodeH * 0.66));
+        const cardRect = {
           x: rx,
           y: ry,
           w: nodeW,
-          h: nodeH,
-          r: clamp(Math.round(nodeH * 0.2), 12, 26),
-        },
-        iconPos: { cx: iconCx, cy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
-        iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
-        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cy, snappedMedia.w + 8, snappedMedia.h + 8, isLarge),
-        labelPos: finalizeTextSpec(
-          {
-            x: textX,
-            y: cy,
-            maxW: Math.max(70, rx + nodeW - textX - 12),
-            fontSize: clamp(Math.round(Math.min(nodeH * 0.34, 19 * scaleUnit) * slotScale(slot)), 16, 60),
-            align: 'left',
+          h: cardH,
+          r: clamp(Math.round(Math.min(nodeW, cardH) * 0.14), 14, 28),
+        };
+        const iconCy = Math.round(ry + cardH / 2);
+        const iconSize = clamp(Math.round(Math.min(nodeW, cardH) * 0.88), 46, 380);
+        const textZoneTop = ry + cardH + textGap;
+        const textZoneH = Math.max(36, ry + nodeH - textZoneTop);
+        const labelCy = Math.round(textZoneTop + Math.min(textZoneH * 0.46, rawMindFont * 1.4));
+
+        mindMapMeta.branches.push({
+          x1: centerX,
+          y1: centerY,
+          x2: cx,
+          y2: iconCy,
+          slotIndex: idx,
+        });
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect,
+          iconPos: {
+            cx,
+            cy: iconCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? nodeW : iconSize,
+            heightPx: isLarge ? cardH : iconSize,
           },
-          slot.label,
-          2,
-          nodeH - 10
-        ),
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
-      });
+          iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: cx,
+              y: labelCy,
+              maxW: Math.max(90, nodeW + 16),
+              fontSize: clamp(Math.round(rawMindFont * slotScale(slot)), 24, 68),
+              align: 'center',
+            },
+            slot.label,
+            2,
+            textZoneH
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
+        });
+      } else {
+        const mediaH = Math.max(50, nodeH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(nodeW * 0.44))
+          : clamp(mediaH, 50, Math.round(nodeW * 0.40));
+        const cardRect = {
+          x: rx,
+          y: ry,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 28),
+        };
+        const iconCx = Math.round(rx + mediaW / 2);
+        const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 360);
+        const textX = rx + mediaW + Math.max(12, Math.round(7 * scaleUnit));
+
+        mindMapMeta.branches.push({
+          x1: centerX,
+          y1: centerY,
+          x2: iconCx,
+          y2: cy,
+          slotIndex: idx,
+        });
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy,
+            sizePx: iconSize,
+            widthPx: isLarge ? mediaW : iconSize,
+            heightPx: isLarge ? mediaH : iconSize,
+          },
+          iconId: sanitizeExplainerIconId(slot.iconId || 'svg_neural_net'),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: textX,
+              y: cy,
+              maxW: Math.max(80, rx + nodeW - textX - 2),
+              fontSize: clamp(Math.round(rawMindFont * slotScale(slot)), 22, 66),
+              align: 'left',
+            },
+            slot.label,
+            2,
+            nodeH
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
+        });
+      }
     });
 
     return {
@@ -2695,19 +2763,19 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6E. PYRAMID TEMPLATE (3-4 Tier Hierarchy from Peak to Base)
+  // 6E. PYRAMID TEMPLATE (Full Media Cards + Big Outside Tier Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'pyramid') {
     const tierCount = clamp(rawSlots.length, 2, 4);
-    const gapY = Math.max(10, Math.round(7 * scaleUnit));
-    const tierH = Math.max(48, Math.floor((bodyH - gapY * (tierCount - 1)) / tierCount));
+    const gapY = Math.max(12, Math.round(8 * scaleUnit));
+    const tierH = Math.max(54, Math.floor((bodyH - gapY * (tierCount - 1)) / tierCount));
 
     const widthFractions =
       tierCount === 2
-        ? [0.66, 0.98]
+        ? [0.74, 0.98]
         : tierCount === 3
-        ? [0.52, 0.76, 0.98]
-        : [0.46, 0.64, 0.82, 0.98];
+        ? [0.64, 0.82, 0.98]
+        : [0.58, 0.72, 0.86, 0.98];
 
     const pyramidMeta: LayoutPyramidMeta = { tiers: [] };
 
@@ -2717,15 +2785,23 @@ function computeBaseMotionExplainerSceneLayout(
       const rx = innerX + Math.round((innerW - tierW) / 2);
       const ry = bodyY + idx * (tierH + gapY);
       const cyCard = Math.round(ry + tierH / 2);
-      const levelNum = tierCount - idx; // Top is highest level (e.g. 3, 2, 1)
+      const levelNum = tierCount - idx;
 
       const isLarge = slotWantsLargeMedia(slot);
-      const iconSize = clamp(Math.round(tierH * 0.58), 24, 76);
-      const snappedMedia = isLarge
-        ? fitToStandardAiMediaSize(Math.round(tierW * 0.32), tierH - 14, true)
-        : { w: iconSize, h: iconSize };
-      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 14;
-      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+      const mediaH = Math.max(50, tierH);
+      const mediaW = isLarge
+        ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(tierW * 0.40))
+        : clamp(mediaH, 50, Math.round(tierW * 0.36));
+      const cardRect = {
+        x: rx,
+        y: ry,
+        w: mediaW,
+        h: mediaH,
+        r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 28),
+      };
+      const iconCx = Math.round(rx + mediaW / 2);
+      const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 400);
+      const textX = rx + mediaW + Math.max(16, Math.round(10 * scaleUnit));
       const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
 
       pyramidMeta.tiers.push({
@@ -2734,7 +2810,7 @@ function computeBaseMotionExplainerSceneLayout(
         y: ry,
         w: tierW,
         h: tierH,
-        r: clamp(Math.round(tierH * 0.2), 12, 26),
+        r: cardRect.r,
         levelNum,
         slotIndex: idx,
       });
@@ -2742,43 +2818,43 @@ function computeBaseMotionExplainerSceneLayout(
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: rx,
-          y: ry,
-          w: tierW,
-          h: tierH,
-          r: clamp(Math.round(tierH * 0.2), 12, 26),
+        cardRect,
+        iconPos: {
+          cx: iconCx,
+          cy: cyCard,
+          sizePx: iconSize,
+          widthPx: isLarge ? mediaW : iconSize,
+          heightPx: isLarge ? mediaH : iconSize,
         },
-        iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
         iconId: sanitizeExplainerIconId(slot.iconId || 'badge_crown'),
-        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos: finalizeTextSpec(
           {
             x: textX,
-            y: hasSub ? Math.round(ry + tierH * 0.35) : cyCard,
-            maxW: Math.max(80, rx + tierW - textX - 16),
-            fontSize: clamp(Math.round(Math.min(tierH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+            y: hasSub ? Math.round(ry + tierH * 0.34) : cyCard,
+            maxW: Math.max(96, rx + tierW - textX - 2),
+            fontSize: clamp(Math.round(Math.max(24, Math.min(tierH * 0.42, 23 * scaleUnit)) * slotScale(slot)), 24, 72),
             align: 'left',
           },
           slot.label,
           hasSub ? 1 : 2,
-          tierH - 10
+          tierH
         ),
         sublabelPos: hasSub
           ? finalizeTextSpec(
               {
                 x: textX,
-                y: Math.round(ry + tierH * 0.74),
-                maxW: Math.max(80, rx + tierW - textX - 16),
-                fontSize: clamp(Math.round(Math.min(tierH * 0.22, 14 * scaleUnit)), 14, 38),
+                y: Math.round(ry + tierH * 0.75),
+                maxW: Math.max(96, rx + tierW - textX - 2),
+                fontSize: clamp(Math.round(Math.max(19, Math.min(tierH * 0.27, 15.5 * scaleUnit))), 19, 44),
                 align: 'left',
               },
               slot.sublabel!,
               1,
-              Math.round(tierH * 0.28)
+              Math.round(tierH * 0.32)
             )
           : undefined,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -2795,15 +2871,15 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6F. CYCLE LOOP TEMPLATE (Circular Revolving Process with Orbit Arrows)
+  // 6F. CYCLE LOOP TEMPLATE (Full Orbit Media Cards + Big Outside Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'cycle_loop') {
     const cycleCount = clamp(rawSlots.length, 3, 4);
     const centerX = Math.round(innerX + innerW / 2);
     const centerY = Math.round(bodyY + bodyH / 2);
-    const orbitR = clamp(Math.round(Math.min(innerW, bodyH) * 0.35), 80, 360);
-    const nodeW = clamp(Math.round(innerW * 0.38), 110, 300);
-    const nodeH = clamp(Math.round(bodyH * 0.22), 48, 106);
+    const orbitR = clamp(Math.round(Math.min(innerW, bodyH) * 0.33), 78, 340);
+    const nodeW = clamp(Math.round(innerW * 0.44), 140, 420);
+    const nodeH = clamp(Math.round(bodyH * 0.30), 68, 240);
 
     const anglesDeg =
       cycleCount === 3 ? [-90, 30, 150] : [-90, 0, 90, 180];
@@ -2842,45 +2918,105 @@ function computeBaseMotionExplainerSceneLayout(
       });
     }
 
+    const useVerticalCycleNode = nodeH >= nodeW * 0.72;
+    const rawCycleFont = clamp(Math.round(Math.max(24, Math.min(nodeW * 0.185, 21 * scaleUnit))), 24, 64);
+
     rawSlots.slice(0, cycleCount).forEach((slot, idx) => {
       const { cx, cy } = nodePositions[idx];
-      const rx = Math.round(cx - nodeW / 2);
-      const ry = Math.round(cy - nodeH / 2);
-      const iconSize = clamp(Math.round(nodeH * 0.54), 22, 68);
+      const rx = clamp(Math.round(cx - nodeW / 2), innerX, innerX + innerW - nodeW);
+      const ry = clamp(Math.round(cy - nodeH / 2), bodyY, bodyY + bodyH - nodeH);
       const isLarge = slotWantsLargeMedia(slot);
-      const snappedMedia = isLarge
-        ? fitToStandardAiMediaSize(Math.round(nodeW * 0.34), nodeH - 12, true)
-        : { w: iconSize, h: iconSize };
-      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 10;
-      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(10, Math.round(6 * scaleUnit));
 
-      computedSlots.push({
-        slotIndex: idx,
-        slot,
-        cardRect: {
+      if (useVerticalCycleNode) {
+        const textGap = Math.max(8, Math.round(4 * scaleUnit));
+        const reserveTextH = Math.max(56, Math.round(nodeH * 0.34));
+        const cardH = clamp(Math.round(nodeH - textGap - reserveTextH), 60, Math.round(nodeH * 0.66));
+        const cardRect = {
           x: rx,
           y: ry,
           w: nodeW,
-          h: nodeH,
-          r: clamp(Math.round(nodeH * 0.22), 12, 24),
-        },
-        iconPos: { cx: iconCx, cy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
-        iconId: sanitizeExplainerIconId(slot.iconId || 'arrow_circle'),
-        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cy, snappedMedia.w + 8, snappedMedia.h + 8, isLarge),
-        labelPos: finalizeTextSpec(
-          {
-            x: textX,
-            y: cy,
-            maxW: Math.max(70, rx + nodeW - textX - 12),
-            fontSize: clamp(Math.round(Math.min(nodeH * 0.34, 18 * scaleUnit) * slotScale(slot)), 16, 56),
-            align: 'left',
+          h: cardH,
+          r: clamp(Math.round(Math.min(nodeW, cardH) * 0.14), 14, 28),
+        };
+        const iconCx = Math.round(rx + nodeW / 2);
+        const iconCy = Math.round(ry + cardH / 2);
+        const iconSize = clamp(Math.round(Math.min(nodeW, cardH) * 0.88), 46, 360);
+        const textZoneTop = ry + cardH + textGap;
+        const textZoneH = Math.max(36, ry + nodeH - textZoneTop);
+        const labelCy = Math.round(textZoneTop + Math.min(textZoneH * 0.46, rawCycleFont * 1.4));
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: iconCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? nodeW : iconSize,
+            heightPx: isLarge ? cardH : iconSize,
           },
-          slot.label,
-          2,
-          nodeH - 10
-        ),
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
-      });
+          iconId: sanitizeExplainerIconId(slot.iconId || 'arrow_circle'),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: iconCx,
+              y: labelCy,
+              maxW: Math.max(90, nodeW + 16),
+              fontSize: clamp(Math.round(rawCycleFont * slotScale(slot)), 24, 66),
+              align: 'center',
+            },
+            slot.label,
+            2,
+            textZoneH
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
+        });
+      } else {
+        const mediaH = Math.max(50, nodeH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(nodeW * 0.44))
+          : clamp(mediaH, 50, Math.round(nodeW * 0.40));
+        const cardRect = {
+          x: rx,
+          y: ry,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 28),
+        };
+        const iconCx = Math.round(rx + mediaW / 2);
+        const iconCy = Math.round(ry + mediaH / 2);
+        const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 340);
+        const textX = rx + mediaW + Math.max(12, Math.round(7 * scaleUnit));
+
+        computedSlots.push({
+          slotIndex: idx,
+          slot,
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: iconCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? mediaW : iconSize,
+            heightPx: isLarge ? mediaH : iconSize,
+          },
+          iconId: sanitizeExplainerIconId(slot.iconId || 'arrow_circle'),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
+          labelPos: finalizeTextSpec(
+            {
+              x: textX,
+              y: iconCy,
+              maxW: Math.max(80, rx + nodeW - textX - 2),
+              fontSize: clamp(Math.round(rawCycleFont * slotScale(slot)), 22, 64),
+              align: 'left',
+            },
+            slot.label,
+            2,
+            nodeH
+          ),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
+        });
+      }
     });
 
     return {
@@ -2896,19 +3032,19 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6G. FUNNEL TEMPLATE (Tapered Pipeline from Broad Inputs to Core Target)
+  // 6G. FUNNEL TEMPLATE (Full Media Cards + Big Outside Pipeline Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'funnel') {
     const stageCount = clamp(rawSlots.length, 2, 4);
-    const gapY = Math.max(10, Math.round(7 * scaleUnit));
-    const stageH = Math.max(48, Math.floor((bodyH - gapY * (stageCount - 1)) / stageCount));
+    const gapY = Math.max(12, Math.round(8 * scaleUnit));
+    const stageH = Math.max(54, Math.floor((bodyH - gapY * (stageCount - 1)) / stageCount));
 
     const widthFractions =
       stageCount === 2
-        ? [0.98, 0.66]
+        ? [0.98, 0.74]
         : stageCount === 3
-        ? [0.98, 0.76, 0.52]
-        : [0.98, 0.80, 0.62, 0.44];
+        ? [0.98, 0.82, 0.64]
+        : [0.98, 0.86, 0.72, 0.58];
 
     const funnelMeta: LayoutFunnelMeta = { stages: [] };
 
@@ -2920,12 +3056,20 @@ function computeBaseMotionExplainerSceneLayout(
       const cyCard = Math.round(ry + stageH / 2);
 
       const isLarge = slotWantsLargeMedia(slot);
-      const iconSize = clamp(Math.round(stageH * 0.58), 24, 76);
-      const snappedMedia = isLarge
-        ? fitToStandardAiMediaSize(Math.round(stageW * 0.32), stageH - 14, true)
-        : { w: iconSize, h: iconSize };
-      const iconCx = rx + Math.round(snappedMedia.w * 0.54) + 14;
-      const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+      const mediaH = Math.max(50, stageH);
+      const mediaW = isLarge
+        ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(stageW * 0.40))
+        : clamp(mediaH, 50, Math.round(stageW * 0.36));
+      const cardRect = {
+        x: rx,
+        y: ry,
+        w: mediaW,
+        h: mediaH,
+        r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 28),
+      };
+      const iconCx = Math.round(rx + mediaW / 2);
+      const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 400);
+      const textX = rx + mediaW + Math.max(16, Math.round(10 * scaleUnit));
       const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
 
       funnelMeta.stages.push({
@@ -2934,50 +3078,50 @@ function computeBaseMotionExplainerSceneLayout(
         y: ry,
         w: stageW,
         h: stageH,
-        r: clamp(Math.round(stageH * 0.2), 12, 26),
+        r: cardRect.r,
         slotIndex: idx,
       });
 
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: rx,
-          y: ry,
-          w: stageW,
-          h: stageH,
-          r: clamp(Math.round(stageH * 0.2), 12, 26),
+        cardRect,
+        iconPos: {
+          cx: iconCx,
+          cy: cyCard,
+          sizePx: iconSize,
+          widthPx: isLarge ? mediaW : iconSize,
+          heightPx: isLarge ? mediaH : iconSize,
         },
-        iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
         iconId: sanitizeExplainerIconId(slot.iconId || 'filter_funnel'),
-        mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos: finalizeTextSpec(
           {
             x: textX,
-            y: hasSub ? Math.round(ry + stageH * 0.35) : cyCard,
-            maxW: Math.max(80, rx + stageW - textX - 16),
-            fontSize: clamp(Math.round(Math.min(stageH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+            y: hasSub ? Math.round(ry + stageH * 0.34) : cyCard,
+            maxW: Math.max(96, rx + stageW - textX - 2),
+            fontSize: clamp(Math.round(Math.max(24, Math.min(stageH * 0.42, 23 * scaleUnit)) * slotScale(slot)), 24, 72),
             align: 'left',
           },
           slot.label,
           hasSub ? 1 : 2,
-          stageH - 10
+          stageH
         ),
         sublabelPos: hasSub
           ? finalizeTextSpec(
               {
                 x: textX,
-                y: Math.round(ry + stageH * 0.74),
-                maxW: Math.max(80, rx + stageW - textX - 16),
-                fontSize: clamp(Math.round(Math.min(stageH * 0.22, 14 * scaleUnit)), 14, 38),
+                y: Math.round(ry + stageH * 0.75),
+                maxW: Math.max(96, rx + stageW - textX - 2),
+                fontSize: clamp(Math.round(Math.max(19, Math.min(stageH * 0.27, 15.5 * scaleUnit))), 19, 44),
                 align: 'left',
               },
               slot.sublabel!,
               1,
-              Math.round(stageH * 0.28)
+              Math.round(stageH * 0.32)
             )
           : undefined,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.4),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -2994,126 +3138,167 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 6H. VERSUS BATTLE TEMPLATE (Dynamic Duel Split with Central Glowing VS Badge)
+  // 6H. VERSUS BATTLE TEMPLATE (Full Duel Cards + Big Outside Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'versus_battle') {
     const vsSlots = rawSlots.slice(0, 2);
-    const vsBadgeRadius = clamp(Math.round(26 * scaleUnit), 28, 56);
+    const vsBadgeRadius = clamp(Math.round(25 * scaleUnit), 28, 54);
     const vsBadgeCx = Math.round(innerX + innerW / 2);
-    const vsBadgeCy = Math.round(bodyY + bodyH / 2);
-
     const isStackedVs = isNarrowBox || innerW < 380;
-    const versusMeta: LayoutVersusMeta = {
-      vsBadgeCx,
-      vsBadgeCy,
-      badgeRadius: vsBadgeRadius,
-      dividerX: isStackedVs ? undefined : vsBadgeCx,
-      dividerY: isStackedVs ? vsBadgeCy : undefined,
-    };
 
     if (!isStackedVs) {
-      const gapW = Math.max(32, Math.round(vsBadgeRadius * 2 + 18));
+      const gapW = Math.max(32, Math.round(vsBadgeRadius * 2 + 16));
       const colW = Math.max(120, Math.floor((innerW - gapW) / 2));
-      const colH = bodyH;
+      const textGap = Math.max(12, Math.round(7 * scaleUnit));
+      const reserveTextH = Math.max(76, Math.round(bodyH * 0.28));
+      const cardH = clamp(
+        Math.round(Math.min(bodyH - textGap - reserveTextH, colW * 1.24)),
+        88,
+        Math.round(bodyH * 0.66)
+      );
+      const cardY = bodyY + Math.max(0, Math.round((bodyH - (cardH + textGap + reserveTextH)) * 0.35));
+      const vsBadgeCy = Math.round(cardY + cardH / 2);
+      const versusMeta: LayoutVersusMeta = {
+        vsBadgeCx,
+        vsBadgeCy,
+        badgeRadius: vsBadgeRadius,
+        dividerX: vsBadgeCx,
+      };
+      const rawLabelFont = clamp(
+        Math.round(Math.max(26, Math.min(colW * 0.21, 24 * scaleUnit))),
+        26,
+        78
+      );
 
       vsSlots.forEach((slot, idx) => {
         const cxCard = idx === 0 ? innerX : innerX + colW + gapW;
         const centerColX = Math.round(cxCard + colW / 2);
         const isLarge = slotWantsLargeMedia(slot);
-        const iconSize = clamp(Math.round(Math.min(colW * 0.44, colH * 0.34)), 40, 160);
-        const snappedMedia = isLarge
-          ? fitToStandardAiMediaSize(Math.round(colW * 0.72), Math.round(colH * 0.48), true)
-          : { w: iconSize, h: iconSize };
-        const iconCy = Math.round(bodyY + colH * 0.32);
-        const textY = Math.round(bodyY + colH * 0.72);
+        const cardRect = {
+          x: cxCard,
+          y: cardY,
+          w: colW,
+          h: cardH,
+          r: clamp(Math.round(Math.min(colW, cardH) * 0.12), 16, 34),
+        };
+        const iconSize = clamp(Math.round(Math.min(colW, cardH) * 0.88), 54, 460);
+        const textZoneTop = cardY + cardH + textGap;
+        const textZoneH = Math.max(54, bodyY + bodyH - textZoneTop);
+        const labelCy = Math.round(textZoneTop + Math.min(textZoneH * 0.48, rawLabelFont * 1.45));
 
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: cxCard,
-            y: bodyY,
-            w: colW,
-            h: colH,
-            r: clamp(Math.round(colW * 0.1), 16, 32),
+          cardRect,
+          iconPos: {
+            cx: centerColX,
+            cy: vsBadgeCy,
+            sizePx: iconSize,
+            widthPx: isLarge ? colW : iconSize,
+            heightPx: isLarge ? cardH : iconSize,
           },
-          iconPos: { cx: centerColX, cy: iconCy, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
           iconId: sanitizeExplainerIconId(slot.iconId || (idx === 0 ? 'swords_crossed' : 'shield_glow')),
-          mediaFrame: buildStandardSlotMediaFrame(slot, centerColX, iconCy, snappedMedia.w + 12, snappedMedia.h + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: centerColX,
-              y: textY,
-              maxW: Math.max(80, colW - 20),
-              fontSize: clamp(Math.round(Math.min(colW * 0.18, 22 * scaleUnit) * slotScale(slot)), 20, 72),
+              y: labelCy,
+              maxW: Math.max(100, colW + gapW * 0.36),
+              fontSize: clamp(Math.round(rawLabelFont * slotScale(slot)), 26, 80),
               align: 'center',
             },
             slot.label,
-            2,
-            Math.round(colH * 0.34)
+            3,
+            textZoneH
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       });
+
+      return {
+        boxRect,
+        titleSpec,
+        subtitleSpec,
+        dividerY,
+        accentBarRect,
+        slots: computedSlots,
+        connectors,
+        versusMeta,
+      };
     } else {
-      const gapY = Math.max(28, Math.round(vsBadgeRadius * 2 + 14));
-      const rowH = Math.max(48, Math.floor((bodyH - gapY) / 2));
+      const gapY = Math.max(26, Math.round(vsBadgeRadius * 2 + 12));
+      const rowH = Math.max(58, Math.floor((bodyH - gapY) / 2));
+      const vsBadgeCy = Math.round(bodyY + bodyH / 2);
+      const versusMeta: LayoutVersusMeta = {
+        vsBadgeCx,
+        vsBadgeCy,
+        badgeRadius: vsBadgeRadius,
+        dividerY: vsBadgeCy,
+      };
 
       vsSlots.forEach((slot, idx) => {
         const ry = idx === 0 ? bodyY : bodyY + rowH + gapY;
         const cyCard = Math.round(ry + rowH / 2);
         const isLarge = slotWantsLargeMedia(slot);
-        const iconSize = clamp(Math.round(rowH * 0.58), 28, 76);
-        const snappedMedia = isLarge
-          ? fitToStandardAiMediaSize(Math.round(innerW * 0.38), rowH - 14, true)
-          : { w: iconSize, h: iconSize };
-        const iconCx = innerX + Math.round(snappedMedia.w * 0.54) + 12;
-        const textX = iconCx + Math.round(snappedMedia.w * 0.5) + Math.max(12, Math.round(8 * scaleUnit));
+        const mediaH = Math.max(54, rowH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.18), mediaH, Math.round(innerW * 0.42))
+          : clamp(mediaH, 54, Math.round(innerW * 0.38));
+        const cardRect = {
+          x: innerX,
+          y: ry,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 30),
+        };
+        const iconCx = Math.round(innerX + mediaW / 2);
+        const iconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 46, 400);
+        const textX = innerX + mediaW + Math.max(16, Math.round(10 * scaleUnit));
 
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: innerX,
-            y: ry,
-            w: innerW,
-            h: rowH,
-            r: clamp(Math.round(rowH * 0.2), 14, 28),
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: cyCard,
+            sizePx: iconSize,
+            widthPx: isLarge ? mediaW : iconSize,
+            heightPx: isLarge ? mediaH : iconSize,
           },
-          iconPos: { cx: iconCx, cy: cyCard, sizePx: iconSize, widthPx: snappedMedia.w, heightPx: snappedMedia.h },
           iconId: sanitizeExplainerIconId(slot.iconId || (idx === 0 ? 'swords_crossed' : 'shield_glow')),
-          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, snappedMedia.w + 10, snappedMedia.h + 10, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
               y: cyCard,
-              maxW: Math.max(90, innerX + innerW - textX - 16),
-              fontSize: clamp(Math.round(Math.min(rowH * 0.32, 21 * scaleUnit) * slotScale(slot)), 18, 68),
+              maxW: Math.max(96, innerX + innerW - textX - 2),
+              fontSize: clamp(Math.round(Math.max(24, Math.min(rowH * 0.42, 23 * scaleUnit)) * slotScale(slot)), 24, 74),
               align: 'left',
             },
             slot.label,
             2,
-            rowH - 12
+            rowH
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.3 + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       });
-    }
 
-    return {
-      boxRect,
-      titleSpec,
-      subtitleSpec,
-      dividerY,
-      accentBarRect,
-      slots: computedSlots,
-      connectors,
-      versusMeta,
-    };
+      return {
+        boxRect,
+        titleSpec,
+        subtitleSpec,
+        dividerY,
+        accentBarRect,
+        slots: computedSlots,
+        connectors,
+        versusMeta,
+      };
+    }
   }
 
   // ---------------------------------------------------------------------------
-  // 6I. PROGRESS METER TEMPLATE (Target Progress Bar & Growth Scale)
+  // 6I. PROGRESS METER TEMPLATE (Full Media Chips + Big Outside Labels)
   // ---------------------------------------------------------------------------
   if (scene.template === 'progress_meter') {
     const pct = clamp(Number(scene.statPercent ?? 82), 5, 100);
@@ -3123,7 +3308,7 @@ function computeBaseMotionExplainerSceneLayout(
     const pctFont = clamp(Math.round(38 * scaleUnit), 38, 128);
     const rawStatLabelFont = clamp(Math.round(24 * scaleUnit), 26, 78);
 
-    const metricLblText = scene.statLabel || rawSlots[0]?.label || scene.title;
+    const metricLblText = scene.statLabel || '';
     const statLabelPos = finalizeTextSpec(
       {
         x: innerX,
@@ -3155,65 +3340,66 @@ function computeBaseMotionExplainerSceneLayout(
         fittedText: `${pct}%`,
         fittedLines: [`${pct}%`],
       },
-      revealAtSec: sceneStart + 0.18,
+      revealAtSec: sceneStart,
     };
 
     const subSlots = rawSlots.slice(0, 2);
     const remTop = barY + barH + Math.max(16, Math.round(10 * scaleUnit));
     const availRemH = y + h - padY - remTop;
-    if (subSlots.length > 0 && !isCompactBox && availRemH >= 60) {
-      const remH = availRemH;
+    if (subSlots.length > 0) {
+      const remH = Math.max(54, availRemH);
       const gapW = Math.max(14, Math.round(6 * scaleUnit));
       const chipW = Math.floor((innerW - gapW * (subSlots.length - 1)) / subSlots.length);
-      const maxChipIcon = Math.max(32, remH - 22);
-      const chipIconSize = clamp(
-        Math.round(Math.min(maxChipIcon, 112 * scaleUnit, chipW * 0.38)),
-        Math.min(40, maxChipIcon),
-        Math.min(340, maxChipIcon)
-      );
       const rawChipFont = clamp(
-        Math.round(Math.min(remH * 0.36, 20 * scaleUnit)),
-        20,
-        64
+        Math.round(Math.max(24, Math.min(remH * 0.42, 22 * scaleUnit))),
+        24,
+        70
       );
 
       subSlots.forEach((slot, idx) => {
         const cxCard = innerX + idx * (chipW + gapW);
         const isLarge = slotWantsLargeMedia(slot);
-        const snappedStat = isLarge
-          ? fitToStandardAiMediaSize(Math.round(chipW * 0.44), Math.max(chipIconSize, remH - 18), true)
-          : { w: chipIconSize, h: chipIconSize };
-        const mediaW = snappedStat.w;
-        const mediaH = snappedStat.h;
-        const iconCx = cxCard + Math.round(mediaW * 0.54) + 10;
-        const cyCard = Math.round(remTop + remH / 2);
-        const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(16, Math.round(9 * scaleUnit));
+        const mediaH = Math.max(48, remH);
+        const mediaW = isLarge
+          ? clamp(Math.round(mediaH * 1.15), mediaH, Math.round(chipW * 0.44))
+          : clamp(mediaH, 48, Math.round(chipW * 0.40));
+        const cardRect = {
+          x: cxCard,
+          y: remTop,
+          w: mediaW,
+          h: mediaH,
+          r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 14, 30),
+        };
+        const iconCx = Math.round(cxCard + mediaW / 2);
+        const cyCard = Math.round(remTop + mediaH / 2);
+        const chipIconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 44, 380);
+        const textX = cxCard + mediaW + Math.max(14, Math.round(9 * scaleUnit));
         computedSlots.push({
           slotIndex: idx,
           slot,
-          cardRect: {
-            x: cxCard,
-            y: remTop,
-            w: chipW,
-            h: remH,
-            r: clamp(Math.round(remH * 0.2), 16, 32),
+          cardRect,
+          iconPos: {
+            cx: iconCx,
+            cy: cyCard,
+            sizePx: chipIconSize,
+            widthPx: isLarge ? mediaW : chipIconSize,
+            heightPx: isLarge ? mediaH : chipIconSize,
           },
-          iconPos: { cx: iconCx, cy: cyCard, sizePx: chipIconSize, widthPx: mediaW, heightPx: mediaH },
           iconId: sanitizeExplainerIconId(slot.iconId || 'chart_growth'),
-          mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, cyCard, mediaW + 12, mediaH + 12, isLarge),
+          mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
           labelPos: finalizeTextSpec(
             {
               x: textX,
               y: cyCard,
-              maxW: Math.max(90, cxCard + chipW - textX - 14),
-              fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 20, 70),
+              maxW: Math.max(96, cxCard + chipW - textX - 2),
+              fontSize: clamp(Math.round(rawChipFont * slotScale(slot)), 24, 72),
               align: 'left',
             },
             slot.label,
             2,
-            Math.max(24, remH - 12)
+            Math.max(26, remH)
           ),
-          revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.45),
+          revealAtSec: Number(slot.revealAtSec ?? sceneStart),
         });
       });
     }
@@ -3231,7 +3417,7 @@ function computeBaseMotionExplainerSceneLayout(
   }
 
   // ---------------------------------------------------------------------------
-  // 7. Q&A CALLOUT TEMPLATE (Question Header -> Highlighted Answer Cards)
+  // 7. Q&A CALLOUT TEMPLATE (Full Visual Answer Cards + Big Outside Labels)
   // ---------------------------------------------------------------------------
   const qaHasLarge = rawSlots.slice(0, 2).some((s) => slotWantsLargeMedia(s));
   const ansCount = Math.max(1, Math.min(2, slotsCount));
@@ -3240,58 +3426,67 @@ function computeBaseMotionExplainerSceneLayout(
     qaDividerY = dividerY;
     const gapW = Math.max(18, Math.round(10 * scaleUnit));
     const colW = Math.max(120, Math.floor((innerW - gapW) / 2));
-    const colH = bodyH;
-    const rawAnsFont = clamp(Math.round(Math.min(colW * 0.18, 21.5 * scaleUnit)), 22, 70);
-    const rawAnsSubFont = clamp(Math.round(Math.min(colW * 0.13, 14.5 * scaleUnit)), 18, 44);
+    const hasAnySub = rawSlots.slice(0, 2).some((s) => Boolean(s.sublabel && s.sublabel.trim()));
+    const textGap = Math.max(12, Math.round(7 * scaleUnit));
+    const reserveTextH = hasAnySub ? Math.max(92, Math.round(bodyH * 0.34)) : Math.max(78, Math.round(bodyH * 0.28));
+    const cardH = clamp(
+      Math.round(Math.min(bodyH - textGap - reserveTextH, colW * 1.24)),
+      88,
+      Math.round(bodyH * 0.66)
+    );
+    const cardY = bodyY + Math.max(0, Math.round((bodyH - (cardH + textGap + reserveTextH)) * 0.35));
+    const rawAnsFont = clamp(Math.round(Math.max(26, Math.min(colW * 0.20, 23 * scaleUnit))), 26, 76);
+    const rawAnsSubFont = clamp(Math.round(Math.max(19, Math.min(colW * 0.14, 15.5 * scaleUnit))), 19, 46);
 
     rawSlots.slice(0, 2).forEach((slot, idx) => {
       const cxCard = innerX + idx * (colW + gapW);
       const centerColX = Math.round(cxCard + colW / 2);
       const isLarge = slotWantsLargeMedia(slot);
       const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
-      const cardPadY = Math.max(12, Math.round(colH * 0.04));
-      const mediaZoneH = Math.max(66, Math.round(colH * (hasSub ? 0.48 : 0.55)));
-      const maxIconH = Math.max(40, mediaZoneH - 22);
-      const maxIconW = Math.max(40, colW - 28);
-      const iconSize = clamp(Math.round(Math.min(maxIconW * 0.84, maxIconH)), 48, 420);
-      const snappedQaCol = isLarge
-        ? fitToStandardAiMediaSize(Math.round(colW * 0.88), maxIconH, true)
-        : { w: iconSize, h: iconSize };
-      const mediaW = snappedQaCol.w;
-      const mediaH = snappedQaCol.h;
-      const iconCy = Math.round(bodyY + cardPadY + mediaZoneH / 2);
-      const textZoneTop = bodyY + cardPadY + mediaZoneH + 10;
-      const textZoneH = Math.max(40, bodyY + colH - cardPadY - textZoneTop);
-      const labelMaxH = hasSub ? Math.round(textZoneH * 0.62) : textZoneH;
-      const labelCy = Math.round(textZoneTop + labelMaxH * 0.5);
-      const subMaxH = hasSub ? Math.max(20, Math.round(textZoneH * 0.30)) : 0;
-      const subCy = Math.round(textZoneTop + textZoneH - subMaxH * 0.5);
+      const cardRect = {
+        x: cxCard,
+        y: cardY,
+        w: colW,
+        h: cardH,
+        r: clamp(Math.round(Math.min(colW, cardH) * 0.12), 16, 34),
+      };
+      const iconSize = clamp(Math.round(Math.min(colW, cardH) * 0.88), 54, 460);
+      const iconCy = Math.round(cardY + cardH / 2);
+      const textZoneTop = cardY + cardH + textGap;
+      const textZoneH = Math.max(54, bodyY + bodyH - textZoneTop);
+      const labelMaxH = hasSub ? Math.round(textZoneH * 0.64) : textZoneH;
+      const labelCy = hasSub
+        ? Math.round(textZoneTop + labelMaxH * 0.5)
+        : Math.round(textZoneTop + Math.min(textZoneH * 0.48, rawAnsFont * 1.45));
+      const subMaxH = hasSub ? Math.max(24, Math.round(textZoneH * 0.30)) : 0;
+      const subCy = Math.round(textZoneTop + labelMaxH + subMaxH * 0.5);
+      const outsideW = Math.max(100, Math.round(colW + gapW * 0.38));
 
       computedSlots.push({
         slotIndex: idx,
         slot,
-        cardRect: {
-          x: cxCard,
-          y: bodyY,
-          w: colW,
-          h: colH,
-          r: clamp(Math.round(colW * 0.08), 18, 34),
+        cardRect,
+        iconPos: {
+          cx: centerColX,
+          cy: iconCy,
+          sizePx: iconSize,
+          widthPx: isLarge ? colW : iconSize,
+          heightPx: isLarge ? cardH : iconSize,
         },
-        iconPos: { cx: centerColX, cy: iconCy, sizePx: iconSize, widthPx: mediaW, heightPx: mediaH },
         iconId: sanitizeExplainerIconId(
           slot.iconId || (idx === 0 ? 'check_green' : 'lightbulb')
         ),
-        mediaFrame: buildStandardSlotMediaFrame(slot, centerColX, iconCy, mediaW + 12, mediaH + 12, isLarge),
+        mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
         labelPos: finalizeTextSpec(
           {
             x: centerColX,
             y: labelCy,
-            maxW: Math.max(96, colW - 24),
-            fontSize: clamp(Math.round(rawAnsFont * slotScale(slot)), 22, 76),
+            maxW: outsideW,
+            fontSize: clamp(Math.round(rawAnsFont * slotScale(slot)), 26, 80),
             align: 'center',
           },
           slot.label,
-          2,
+          hasSub ? 2 : 3,
           labelMaxH
         ),
         sublabelPos: hasSub
@@ -3299,7 +3494,7 @@ function computeBaseMotionExplainerSceneLayout(
               {
                 x: centerColX,
                 y: subCy,
-                maxW: Math.max(96, colW - 24),
+                maxW: outsideW,
                 fontSize: rawAnsSubFont,
                 align: 'center',
               },
@@ -3308,7 +3503,7 @@ function computeBaseMotionExplainerSceneLayout(
               subMaxH
             )
           : undefined,
-        revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.35 + idx * 0.5),
+        revealAtSec: Number(slot.revealAtSec ?? sceneStart),
       });
     });
 
@@ -3325,66 +3520,67 @@ function computeBaseMotionExplainerSceneLayout(
     };
   }
 
-  const gapY = Math.max(14, Math.round(7 * scaleUnit));
-  const ansH = Math.max(64, Math.floor((bodyH - gapY * (ansCount - 1)) / ansCount));
-  const maxAnsIconCap = Math.max(32, ansH - 22);
-  const ansIconSize = clamp(
-    Math.round(Math.min(maxAnsIconCap, 126 * scaleUnit, innerW * 0.34)),
-    Math.min(48, maxAnsIconCap),
-    Math.min(400, maxAnsIconCap)
-  );
+  const gapY = Math.max(14, Math.round(8 * scaleUnit));
+  const ansH = Math.max(66, Math.floor((bodyH - gapY * (ansCount - 1)) / ansCount));
   const rawAnsFont = clamp(
-    Math.round(Math.min(ansH * 0.31, 21.5 * scaleUnit, titleSpec.fontSize * 0.82)),
-    22,
-    74
+    Math.round(Math.max(26, Math.min(ansH * 0.38, 24 * scaleUnit, titleSpec.fontSize * 0.86))),
+    26,
+    80
   );
   const rawAnsSubFont = clamp(
-    Math.round(Math.min(ansH * 0.19, 14.5 * scaleUnit)),
-    18,
-    44
+    Math.round(Math.max(19, Math.min(ansH * 0.25, 16 * scaleUnit))),
+    19,
+    46
   );
 
   qaDividerY = dividerY;
   rawSlots.slice(0, 2).forEach((slot, idx) => {
     const ry = bodyY + idx * (ansH + gapY);
     const isLarge = slotWantsLargeMedia(slot);
-    const snappedQaRow = isLarge
-      ? fitToStandardAiMediaSize(Math.round(innerW * 0.44), Math.max(ansIconSize, ansH - 18), true)
-      : { w: ansIconSize, h: ansIconSize };
-    const mediaW = snappedQaRow.w;
-    const mediaH = snappedQaRow.h;
-    const iconCx = innerX + Math.round(mediaW * 0.54) + 12;
-    const iconCy = Math.round(ry + ansH / 2);
-    const textX = iconCx + Math.round(mediaW * 0.5) + Math.max(22, Math.round(12 * scaleUnit));
-    const textMaxW = Math.max(110, innerX + innerW - textX - 18);
+    const mediaH = Math.max(54, ansH);
+    const mediaW = isLarge
+      ? clamp(Math.round(mediaH * 1.18), mediaH, Math.round(innerW * 0.42))
+      : clamp(mediaH, 54, Math.round(innerW * 0.38));
+    const cardRect = {
+      x: innerX,
+      y: ry,
+      w: mediaW,
+      h: mediaH,
+      r: clamp(Math.round(Math.min(mediaW, mediaH) * 0.18), 16, 34),
+    };
+    const iconCx = Math.round(innerX + mediaW / 2);
+    const iconCy = Math.round(ry + mediaH / 2);
+    const ansIconSize = clamp(Math.round(Math.min(mediaW, mediaH) * 0.88), 48, 440);
+    const textX = innerX + mediaW + Math.max(18, Math.round(12 * scaleUnit));
+    const textMaxW = Math.max(110, innerX + innerW - textX - 2);
     const hasSub = Boolean(slot.sublabel && slot.sublabel.trim());
 
     computedSlots.push({
       slotIndex: idx,
       slot,
-      cardRect: {
-        x: innerX,
-        y: ry,
-        w: innerW,
-        h: ansH,
-        r: clamp(Math.round(ansH * 0.18), 18, 36),
+      cardRect,
+      iconPos: {
+        cx: iconCx,
+        cy: iconCy,
+        sizePx: ansIconSize,
+        widthPx: isLarge ? mediaW : ansIconSize,
+        heightPx: isLarge ? mediaH : ansIconSize,
       },
-      iconPos: { cx: iconCx, cy: iconCy, sizePx: ansIconSize, widthPx: mediaW, heightPx: mediaH },
       iconId: sanitizeExplainerIconId(
         slot.iconId || (idx === 0 ? 'check_green' : 'lightbulb')
       ),
-      mediaFrame: buildStandardSlotMediaFrame(slot, iconCx, iconCy, mediaW + 12, mediaH + 12, isLarge),
+      mediaFrame: buildFullCardMediaFrame(slot, cardRect, isLarge),
       labelPos: finalizeTextSpec(
         {
           x: textX,
-          y: hasSub ? Math.round(ry + ansH * 0.33) : iconCy,
+          y: hasSub ? Math.round(ry + ansH * 0.34) : iconCy,
           maxW: textMaxW,
-          fontSize: clamp(Math.round(rawAnsFont * slotScale(slot)), 20, 80),
+          fontSize: clamp(Math.round(rawAnsFont * slotScale(slot)), 24, 82),
           align: 'left',
         },
         slot.label,
         2,
-        Math.round(ansH * (hasSub ? 0.50 : 0.84))
+        Math.round(ansH * (hasSub ? 0.56 : 0.92))
       ),
       sublabelPos: hasSub
         ? finalizeTextSpec(
@@ -3397,10 +3593,10 @@ function computeBaseMotionExplainerSceneLayout(
             },
             slot.sublabel!,
             1,
-            Math.round(ansH * 0.28)
+            Math.round(ansH * 0.32)
           )
         : undefined,
-      revealAtSec: Number(slot.revealAtSec ?? sceneStart + 0.4 + idx * 0.55),
+      revealAtSec: Number(slot.revealAtSec ?? sceneStart),
     });
   });
 
@@ -3544,7 +3740,32 @@ export function resolveExplainerDirectorConfig(
       typeof cfg?.lockStaticPresenter === 'boolean'
         ? cfg.lockStaticPresenter
         : Boolean(base.lockStaticPresenter),
+    claudeCodedMotion:
+      typeof cfg?.claudeCodedMotion === 'boolean'
+        ? cfg.claudeCodedMotion
+        : Boolean(base.claudeCodedMotion ?? true),
   };
+}
+
+export const EXPLAINER_GEMINI_CREDITS = 3.0;
+export const EXPLAINER_GEMINI_COST_CREDITS = 0.5;
+export const CREDITS_PER_USD = 122;
+export const CLAUDE_SONNET_PROFIT_MARGIN = 0.30;
+
+export function estimateMotionExplainerPlanRate(
+  wordCount: number,
+  isClaudeMotionGraphics: boolean
+): number {
+  if (!isClaudeMotionGraphics) return EXPLAINER_GEMINI_CREDITS;
+  const safeWords = Math.max(10, Math.round(Number(wordCount) || 0));
+  const estInTokens = 3800 + safeWords * 14;
+  const estOutTokens = Math.min(14000, Math.max(3000, safeWords * 42));
+  const estCostUsd = (estInTokens * 3.0 + estOutTokens * 15.0) / 1_000_000;
+  const estCostCredits = estCostUsd * CREDITS_PER_USD;
+  return Math.max(
+    6.0,
+    Math.round(estCostCredits * (1 + CLAUDE_SONNET_PROFIT_MARGIN) * 100) / 100
+  );
 }
 
 export function getPipFrameSizeForCanvas(
@@ -4423,18 +4644,14 @@ export function computeExplainerSlotMediaSpec(params: {
 }): ExplainerMediaUploadSpec {
   const { scene, slotIndex, aspectRatio, box, director, useGreenScreen, behindPresenter } = params;
   const slot = scene.slots[slotIndex];
-  const isLarge = Boolean(
-    slot && (slot.recommendedMediaSize === 'large' || scene.template === 'image_showcase')
-  );
 
   if (!slot) {
-    const side = isLarge ? 800 : 120;
     return {
-      widthPx: side,
-      heightPx: side,
+      widthPx: 800,
+      heightPx: 800,
       shape: 'Square shape',
       aspectRatio: '1:1',
-      specText: `${side}x${side} px • Square shape • Aspect Ratio 1:1`,
+      specText: '800x800 px • Square shape • Aspect Ratio 1:1',
     };
   }
 
@@ -4458,13 +4675,12 @@ export function computeExplainerSlotMediaSpec(params: {
   const layoutSlot = layout.slots.find((item) => item.slotIndex === slotIndex);
 
   if (!layoutSlot) {
-    const side = isLarge ? 800 : 120;
     return buildSlotMediaSpecFromDimensions({
       scene: effectiveScene,
       slot,
-      rawW: side,
-      rawH: side,
-      isLarge,
+      rawW: 800,
+      rawH: 800,
+      isLarge: true,
     });
   }
 
@@ -4472,24 +4688,13 @@ export function computeExplainerSlotMediaSpec(params: {
     return layoutSlot.mediaFrame.mediaSpec;
   }
 
-  let rawW = layoutSlot.iconPos.widthPx || layoutSlot.iconPos.sizePx;
-  let rawH = layoutSlot.iconPos.heightPx || layoutSlot.iconPos.sizePx;
-
-  if (effectiveScene.template === 'image_showcase' && slotIndex === 0 && layoutSlot.mediaFrame) {
-    rawW = Math.max(48, layoutSlot.mediaFrame.w - 16);
-    rawH = Math.max(48, layoutSlot.mediaFrame.h - 16);
-  } else if (isLarge && layoutSlot.mediaFrame) {
-    rawW = layoutSlot.iconPos.widthPx || Math.max(48, layoutSlot.mediaFrame.w - 14);
-    rawH = layoutSlot.iconPos.heightPx || Math.max(48, layoutSlot.mediaFrame.h - 14);
-  }
-
   return buildSlotMediaSpecFromDimensions({
     scene: effectiveScene,
     slot,
-    rawW,
-    rawH,
-    frameRadius: layoutSlot.mediaFrame?.r || 0,
-    isLarge,
+    rawW: Math.max(48, layoutSlot.cardRect.w),
+    rawH: Math.max(48, layoutSlot.cardRect.h),
+    frameRadius: layoutSlot.cardRect.r,
+    isLarge: true,
   });
 }
 
@@ -4811,9 +5016,8 @@ export function buildExplainerSlotAiPrompt(params: {
     scriptText = '',
     planSummary = '',
   } = params;
-  const isLarge = Boolean(
-    slot.recommendedMediaSize === 'large' || scene.template === 'image_showcase'
-  );
+  // Every layout slot is a full-bleed framed visual card sized to exact slotSpec dimensions
+  const isLarge = true;
 
   const labelText = (slot.label || '').trim();
   const sublabelText = (slot.sublabel || '').trim();
@@ -4883,24 +5087,20 @@ export function buildExplainerSlotAiPrompt(params: {
 
   const shapeGuidanceMap: Record<ExplainerMediaShape, string> = {
     'Round shape':
-      'Circular / round framing filling 92–95% of the 1:1 frame so the complete subject + props composition fits full-size inside the circular video node without shrinking (leave only ~3% edge clearance).',
+      'Edge-to-edge composition centered cleanly so the primary subject & authentic background fill 100% of a circular frame without any empty borders.',
     'Oval shape':
-      'Smooth oval / elliptical framing filling 92–95% of the frame width and height with only minimal ~3% edge clearance.',
+      'Edge-to-edge composition filling 100% of the frame width and height cleanly.',
     'Triangle shape':
-      'Balanced triangular framing filling 92–95% of the 1:1 frame height and width so it looks full-scale inside the video slot.',
+      'Edge-to-edge full-frame composition filling 100% of the frame cleanly.',
     'Square shape':
-      'Tightly framed 1:1 square photograph where the complete subject + props scene fills 92–96% of the width and height with almost NO empty margin around it.',
+      'Full-bleed 1:1 square photograph where the subject and rich authentic environment fill 100% of the frame edge-to-edge with ZERO empty margins.',
     'Rectangle shape':
-      `Full-scale ${slotSpec.aspectRatio} photograph (${slotSpec.widthPx}x${slotSpec.heightPx} px proportions) where the scene fills 92–98% of the width and height — NO tiny centered object with empty margins.`,
+      `Full-bleed ${slotSpec.aspectRatio} photograph (${slotSpec.widthPx}x${slotSpec.heightPx} px proportions) where the subject and rich environment fill 100% of the frame edge-to-edge — NEVER shrink the subject inside empty margins.`,
   };
 
-  const assetStyle = isLarge
-    ? `Create an ultra-realistic, real-life DSLR photograph (shot on a full-frame 35mm/85mm f/1.8 camera lens, raw 8K photographic detail, natural micro-textures, and lifelike cinematic lighting) depicting a COMPLETE, richly detailed scene of ${subjectDesc}${contextDesc}. Fill the entire ${slotSpec.aspectRatio} frame (${slotSpec.widthPx}x${slotSpec.heightPx} px) cleanly so the subject, props, and environment look full-scale and cinematic.`
-    : `Create an ultra-realistic, real-world commercial DSLR studio photograph cutout (100% lifelike physical mini-scene grouping the subject together with its essential signature props & details — NOT a cartoon or bare floating head) depicting ${subjectDesc}${contextDesc}. Tightly compose and crop the cohesive subject-and-props group to fill 92–96% of the canvas so every detail stays crisp at ${slotSpec.widthPx}x${slotSpec.heightPx} px video render size.`;
+  const assetStyle = `Create an ultra-realistic, real-life DSLR photograph (shot on a full-frame 35mm/85mm f/1.8 camera lens, raw 8K photographic detail, natural micro-textures, and lifelike cinematic lighting) depicting a COMPLETE, richly detailed full-frame scene of ${subjectDesc}${contextDesc}. Fill 100% of the ${slotSpec.aspectRatio} layout card (${slotSpec.widthPx}x${slotSpec.heightPx} px proportions) edge-to-edge so the main subject is large, close-up, and fills the entire frame without tiny miniature sizing.`;
 
-  const sceneCompositionLine = isLarge
-    ? `Full Scene Details, Supporting Props & Environment: ${sceneEnrichment.enrichedDetail} Compose foreground, midground, and authentic natural/indoor background elements together so the entire scene tells a complete visual story.`
-    : `Complete Mini-Scene & Essential Props: ${sceneEnrichment.enrichedDetail} Group the main subject closely with 2–4 essential real-world props/surroundings into one compact, recognizable visual vignette (for example: person + desk + laptop + microphone, or water + leafy riverbank + wooden boat) so it reads unmistakably even as an icon.`;
+  const sceneCompositionLine = `Full-Card Scene Details, Supporting Props & Environment: ${sceneEnrichment.enrichedDetail} Compose foreground, close/mid-shot main subject, and rich real-world indoor/outdoor surroundings together across the full ${slotSpec.widthPx}x${slotSpec.heightPx} card with NO blank margins.`;
 
   const facialAppearance =
     region.countryLabel === 'Bangladesh'
@@ -4911,20 +5111,23 @@ export function buildExplainerSlotAiPrompt(params: {
     ? `Human & Regional Authenticity: Feature a real-life ${region.peopleLabel} person/people (${region.countryLabel}) with ${facialAppearance} fitting the topic — 100% real human photograph, NEVER a cartoon or CGI character.`
     : `Regional & Real-World Authenticity: Render with 100% real-world physical photography matching ${region.countryLabel} context where applicable; if any human or human hand appears in frame, depict real ${region.peopleLabel} people (${region.countryLabel}) — NEVER cartoon or illustrated hands/people.`;
 
+  const wantsExplicitCutout = /\b(transparent background|cutout|sticker|isolated png)\b/i.test(
+    `${labelText} ${customWordText} ${visualSubjectEn}`
+  );
   const fileFormatLine =
-    isLarge && sceneEnrichment.isFullEnvironment
-      ? `File Format Requirement: Export as a high-resolution full-frame PNG photograph (.png) filling 100% of the canvas edge-to-edge with rich, natural authentic scenery and background depth — NO solid white/black padding borders, NO collage split-frames, NO text/labels, and NO watermark.`
+    wantsExplicitCutout
+      ? `File Format Requirement: Export as a PNG image (.png) where the cohesive subject + supporting props cluster fills 94–98% of the canvas cleanly — NO empty white padding borders, NO text/labels, and NO watermark.`
       : isLarge
-      ? `File Format Requirement: Export as a crisp PNG image (.png) — either cleanly filling the frame with its natural authentic workspace/environment background OR cleanly isolated on a transparent alpha background if it is a standalone physical object. NO empty white borders, NO checkerboard pattern, NO text/labels, and NO watermark.`
-      : `File Format Requirement: Export as a PNG image (.png) with a 100% pure transparent alpha background. Keep the cohesive subject + supporting props cluster cleanly isolated together — NO solid white/black/colored background box, NO checkerboard pattern, NO excessive outer padding, NO text/labels, and NO watermark.`;
+      ? `File Format Requirement: Export as a high-resolution full-frame PNG photograph (.png) filling 100% of the ${slotSpec.aspectRatio} canvas (${slotSpec.widthPx}x${slotSpec.heightPx} px proportions) edge-to-edge with rich natural authentic scenery/environment — NO solid white/black padding borders, NO checkerboard pattern, NO blank background voids, NO collage split-frames, NO text/labels, and NO watermark.`
+      : `File Format Requirement: Export as a full-frame PNG photograph (.png).`;
 
   return [
     assetStyle,
     sceneCompositionLine,
     humanAndRegionLine,
     `Strict Realism Rule (NO Cartoon): 100% real-world live-action camera photography ONLY — STRICTLY NO cartoon, NO 3D glossy icon, NO Pixar/Disney/clay render, NO vector/flat illustration, NO anime, NO plastic/CGI toy look, and NO digital painting.`,
-    `Exact Layout Match — Aspect Ratio & Pixels: Generate in exact Aspect Ratio ${slotSpec.aspectRatio} (video layout slot target size: ${slotSpec.widthPx}x${slotSpec.heightPx} px).`,
-    `Shape & Tight Framing: ${slotSpec.shape} — ${shapeGuidanceMap[slotSpec.shape]}`,
+    `Exact Layout Match — Aspect Ratio & Pixels: Generate specifically for layout card size ${slotSpec.widthPx}x${slotSpec.heightPx} px (Aspect Ratio ${slotSpec.aspectRatio}).`,
+    `Full-Bleed Framing: ${slotSpec.shape} — ${shapeGuidanceMap[slotSpec.shape]}`,
     fileFormatLine,
   ].join('\n');
 }

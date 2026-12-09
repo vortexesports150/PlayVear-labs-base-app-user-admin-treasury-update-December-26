@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { onSnapshot, doc } from 'firebase/firestore';
+import { onSnapshot, doc, getDocFromServer } from 'firebase/firestore';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
@@ -27,7 +27,8 @@ import {
   CURRENT_VERIFIED_FACE_VERSION,
   VERIFIED_FACE_EVENT,
   getAccessPassStatus,
-  claimRestoredAccountIfNeeded,
+  syncUserToFirestore,
+  CREDITS_SYNCED_EVENT,
   getAutoCaptionDailyFreeUsage,
   getAutoCaptionDayKey,
 } from './lib/firebase';
@@ -65,6 +66,11 @@ import {
   RECENT_PROJECTS_UPDATED_EVENT,
 } from './services/recentProjectsStorage';
 import { generatePlayVearFileName } from './utils/fileNameHelper';
+import {
+  generateSrtContent,
+  generateSrtFromWordTimestamps,
+  parseSrtToWordTimestamps,
+} from './utils/subtitleGenerator';
 import { GENERIC_USER_ERROR } from './utils/userError';
 import { handleBackStackPop, useBackButton } from './utils/backHandler';
 
@@ -93,6 +99,7 @@ export default function App() {
     audioBase64?: string;
     format: 'mp3' | 'wav';
     fileName: string;
+    duration?: number;
     autoMotionExplainer?: boolean;
     scriptText?: string;
     wordTimestamps?: Array<{ id?: string; word: string; start: number; end: number }>;
@@ -138,7 +145,20 @@ export default function App() {
   const [showGoogleAuthModal, setShowGoogleAuthModal] = useState<boolean>(false);
   const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
   const authIntentRef = useRef<'voice_clone' | 'general' | null>(null);
-  const [userCredit, setUserCredit] = useState<number>(0.00);
+  const [userCredit, setUserCredit] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('playvear_google_user');
+      const parsed = saved ? JSON.parse(saved) : null;
+      if (parsed?.uid) {
+        const cached = localStorage.getItem(`playvear_cached_credits_${parsed.uid}`);
+        if (cached !== null) {
+          const val = parseFloat(cached);
+          if (Number.isFinite(val) && val >= 0) return val;
+        }
+      }
+    } catch {}
+    return 0.00;
+  });
   const [v2UsedToday, setV2UsedToday] = useState<number>(() => {
     try {
       const todayStr = new Date().toISOString().split('T')[0];
@@ -201,9 +221,16 @@ export default function App() {
           localStorage.setItem('playvear_google_user', JSON.stringify(persistedUser));
         } catch {}
         setGoogleUser(persistedUser);
-        claimRestoredAccountIfNeeded(firebaseUser).catch(() => {});
+        syncUserToFirestore(firebaseUser).catch(() => {});
       } else {
-        setGoogleUser(null);
+        setGoogleUser((prev) => {
+          if (prev?.uid) {
+            try {
+              localStorage.removeItem(`playvear_cached_credits_${prev.uid}`);
+            } catch {}
+          }
+          return null;
+        });
         setClonedVoices([]);
         setSelectedClonedVoiceId(null);
         setAutoCaptionFreeUsed(0);
@@ -218,6 +245,7 @@ export default function App() {
   }, []);
 
   const handleFullSignOut = async () => {
+    const prevUid = googleUser?.uid;
     try {
       await signOutFirebase();
     } catch (err) {
@@ -232,6 +260,9 @@ export default function App() {
     setAccessPassData(null);
     setShowGoogleAuthModal(false);
     try {
+      if (prevUid) {
+        localStorage.removeItem(`playvear_cached_credits_${prevUid}`);
+      }
       localStorage.removeItem('playvear_google_user');
     } catch {}
   };
@@ -251,53 +282,87 @@ export default function App() {
     }
 
     const uid = googleUser.uid;
+    const userRef = doc(db, 'users', uid);
+    let isDisposed = false;
+    let lastServerFetchAt = 0;
+
+    const applyUserDocData = (data: Record<string, any>) => {
+      if (isDisposed) return;
+      if (typeof data.credits === 'number') {
+        const rounded = roundCredits(data.credits);
+        setUserCredit(rounded);
+        try {
+          localStorage.setItem(`playvear_cached_credits_${uid}`, String(rounded));
+        } catch {}
+      } else if (typeof data.credit === 'number') {
+        // Fallback for old field name if any
+        const rounded = roundCredits(data.credit);
+        setUserCredit(rounded);
+        try {
+          localStorage.setItem(`playvear_cached_credits_${uid}`, String(rounded));
+        } catch {}
+      }
+      const todayStr = new Date().toISOString().split('T')[0];
+      const fsV2Count = Number(data.v2Usage?.[todayStr] || 0);
+      setV2UsedToday(fsV2Count);
+      try {
+        localStorage.setItem(`playvear_v2_usage_${todayStr}`, String(fsV2Count));
+      } catch {}
+      const fsDailyAc = Number(data.autoCaptionDailyUsage?.[todayStr] || 0) || 0;
+      setAutoCaptionFreeUsed((prev) => Math.max(prev, fsDailyAc));
+      void getDeviceFingerprintId().then((devId) =>
+        getAutoCaptionDailyFreeUsage(uid, devId).then((combinedUsed) => {
+          if (!isDisposed) {
+            setAutoCaptionFreeUsed((prev) => Math.max(prev, combinedUsed));
+          }
+        })
+      ).catch(() => {});
+      setAccessPassData({
+        accessPassPlan: data.accessPassPlan,
+        accessPassActivatedAt: data.accessPassActivatedAt,
+        accessPassExpiresAt: data.accessPassExpiresAt,
+      });
+      // Automatically purge pre-reset legacy biometric face data from Firestore & localStorage
+      if (data.verifiedFace) {
+        if (data.verifiedFace.verificationVersion !== CURRENT_VERIFIED_FACE_VERSION) {
+          clearUserVerifiedFace(uid).catch(() => {});
+        }
+      } else {
+        try {
+          const localKey = `playvear_verified_face_${uid}`;
+          if (localStorage.getItem(localKey)) {
+            localStorage.removeItem(localKey);
+            window.dispatchEvent(
+              new CustomEvent(VERIFIED_FACE_EVENT, {
+                detail: { userId: uid, face: null },
+              })
+            );
+          }
+        } catch {}
+      }
+    };
+
+    const refreshFromServer = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastServerFetchAt < 1500) return;
+      lastServerFetchAt = now;
+      getDocFromServer(userRef)
+        .then((snap) => {
+          if (!isDisposed && snap.exists()) {
+            applyUserDocData(snap.data() as Record<string, any>);
+          }
+        })
+        .catch(() => {});
+    };
+
+    // Fetch immediately from server so cached WebView state cannot show stale balance
+    refreshFromServer(true);
+
     const unsubscribe = onSnapshot(
-      doc(db, 'users', uid),
+      userRef,
       (docSnap) => {
         if (docSnap.exists()) {
-          const data = docSnap.data();
-          if (typeof data.credits === 'number') {
-            setUserCredit(data.credits);
-          } else if (typeof data.credit === 'number') {
-            // Fallback for old field name if any
-            setUserCredit(data.credit);
-          }
-          const todayStr = new Date().toISOString().split('T')[0];
-          const fsV2Count = Number(data.v2Usage?.[todayStr] || 0);
-          setV2UsedToday(fsV2Count);
-          try {
-            localStorage.setItem(`playvear_v2_usage_${todayStr}`, String(fsV2Count));
-          } catch {}
-          const fsDailyAc = Number(data.autoCaptionDailyUsage?.[todayStr] || 0) || 0;
-          setAutoCaptionFreeUsed((prev) => Math.max(prev, fsDailyAc));
-          void getDeviceFingerprintId().then((devId) =>
-            getAutoCaptionDailyFreeUsage(uid, devId).then((combinedUsed) => {
-              setAutoCaptionFreeUsed((prev) => Math.max(prev, combinedUsed));
-            })
-          ).catch(() => {});
-          setAccessPassData({
-            accessPassPlan: data.accessPassPlan,
-            accessPassActivatedAt: data.accessPassActivatedAt,
-            accessPassExpiresAt: data.accessPassExpiresAt,
-          });
-          // Automatically purge pre-reset legacy biometric face data from Firestore & localStorage
-          if (data.verifiedFace) {
-            if (data.verifiedFace.verificationVersion !== CURRENT_VERIFIED_FACE_VERSION) {
-              clearUserVerifiedFace(uid).catch(() => {});
-            }
-          } else {
-            try {
-              const localKey = `playvear_verified_face_${uid}`;
-              if (localStorage.getItem(localKey)) {
-                localStorage.removeItem(localKey);
-                window.dispatchEvent(
-                  new CustomEvent(VERIFIED_FACE_EVENT, {
-                    detail: { userId: uid, face: null },
-                  })
-                );
-              }
-            } catch {}
-          }
+          applyUserDocData(docSnap.data() as Record<string, any>);
         }
       },
       (err) => {
@@ -305,8 +370,57 @@ export default function App() {
       }
     );
 
-    return () => unsubscribe();
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshFromServer();
+      }
+    };
+
+    const handleForceRefresh = () => {
+      refreshFromServer(true);
+    };
+
+    const handleCreditsSyncedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string; credits?: number }>).detail;
+      if (detail?.uid === uid && typeof detail.credits === 'number') {
+        const rounded = roundCredits(detail.credits);
+        setUserCredit(rounded);
+        try {
+          localStorage.setItem(`playvear_cached_credits_${uid}`, String(rounded));
+        } catch {}
+      }
+    };
+
+    // Periodically refresh Header balance directly from Firestore server while active
+    const periodicRefreshTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshFromServer(true);
+      }
+    }, 15000);
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleForceRefresh);
+    window.addEventListener('playvear-refresh-credits', handleForceRefresh);
+    window.addEventListener(CREDITS_SYNCED_EVENT, handleCreditsSyncedEvent);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      isDisposed = true;
+      unsubscribe();
+      window.clearInterval(periodicRefreshTimer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleForceRefresh);
+      window.removeEventListener('playvear-refresh-credits', handleForceRefresh);
+      window.removeEventListener(CREDITS_SYNCED_EVENT, handleCreditsSyncedEvent);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
   }, [googleUser?.uid, isAuthReady]);
+
+  // Refresh live Header balance whenever user switches main tabs or opens Credit/Access Pass modals
+  useEffect(() => {
+    if (!googleUser?.uid || !isAuthReady) return;
+    window.dispatchEvent(new CustomEvent('playvear-refresh-credits'));
+  }, [activeMainTab, showCreditsModal, showAccessPassModal, googleUser?.uid, isAuthReady]);
 
   // Global background reconciler for async Character Replace (Fal.ai) upfront credit holds:
   // If user switches tabs or reloads while a Fal job is running and Fal returns FAILED, automatically refund credits!
@@ -1010,13 +1124,25 @@ export default function App() {
         }, 3000);
       }
 
-      // Save to device local storage (IndexedDB persistent storage)
+      // Save to device local storage (IndexedDB persistent storage) with exact V4 timestamped SRT when available
+      const exactTimestamps = generatedVoiceTimestampsRef.current || undefined;
+      const exactDuration =
+        typeof data.duration === 'number' && data.duration > 0 ? data.duration : undefined;
+      const exactSrtContent =
+        exactTimestamps && exactTimestamps.length > 0
+          ? generateSrtFromWordTimestamps(exactTimestamps)
+          : undefined;
+
       saveVoiceToDevice({
         character: selectedCharacter,
         script: script.trim(),
         audioBase64: data.audioBase64,
         mimeType: resolvedMime,
         format: resolvedFormat,
+        duration: exactDuration,
+        srtContent: exactSrtContent,
+        wordTimestamps: exactTimestamps,
+        hasExactSrt: Boolean(exactTimestamps && exactTimestamps.length > 0),
       })
         .then((savedItem) => {
           setHistoryItems((prev) => [savedItem, ...prev]);
@@ -1129,6 +1255,47 @@ export default function App() {
 
   const handleSelectHistoryScript = (historicScript: string) => {
     setScript(historicScript);
+  };
+
+  const handleSelectHistoryVoiceToMotionGraphics = (item: HistoryVoiceItem) => {
+    const resolvedFormat: 'mp3' | 'wav' =
+      item.format === 'wav' || /wav/i.test(item.mimeType || '') ? 'wav' : 'mp3';
+    const fileName = generatePlayVearFileName(
+      item.script || 'voice_explainer',
+      resolvedFormat,
+      item.createdAt
+    );
+    const trimmedScript = item.script?.trim() || '';
+    const estDuration =
+      item.duration && item.duration > 0
+        ? item.duration
+        : Math.max(2, Math.round(trimmedScript.length / 13));
+
+    let resolvedTimestamps =
+      Array.isArray(item.wordTimestamps) && item.wordTimestamps.length > 0
+        ? item.wordTimestamps
+        : item.srtContent
+        ? parseSrtToWordTimestamps(item.srtContent)
+        : [];
+
+    if (resolvedTimestamps.length === 0 && trimmedScript) {
+      resolvedTimestamps = parseSrtToWordTimestamps(
+        generateSrtContent(trimmedScript, estDuration)
+      );
+    }
+
+    setPendingStep3Voice({
+      id: Date.now(),
+      audioBase64: item.audioBase64,
+      format: resolvedFormat,
+      fileName,
+      duration: item.duration && item.duration > 0 ? item.duration : estDuration,
+      autoMotionExplainer: true,
+      scriptText: trimmedScript || undefined,
+      wordTimestamps: resolvedTimestamps.length > 0 ? resolvedTimestamps : undefined,
+    });
+    setIsHistoryOpen(false);
+    setActiveMainTab('step3_autocaption');
   };
 
   const activeCategoryObj = CHARACTERS.find((c) => c.id === selectedCharacter) || CHARACTERS[0];
@@ -1655,6 +1822,7 @@ export default function App() {
                     audioBase64: audioBase64Ref.current || undefined,
                     format: audioFormat,
                     fileName,
+                    duration: audioDuration,
                     autoMotionExplainer: true,
                     scriptText: activeVoiceScript || undefined,
                     wordTimestamps:
@@ -1684,6 +1852,7 @@ export default function App() {
             initialAudio={step2AudioData?.audio}
             initialAudioName={step2AudioData?.name}
             initialScript={step2AudioData?.script}
+            userCredit={userCredit}
             hasActiveAccessPass={accessPassStatus.isActive}
             accessPassTierRank={accessPassStatus.tierRank}
             onOpenAccessPass={() => setShowAccessPassModal(true)}
@@ -1755,6 +1924,7 @@ export default function App() {
           onDeleteItem={handleDeleteHistoryItem}
           onClearAll={handleClearAllHistory}
           onSelectScript={handleSelectHistoryScript}
+          onSelectVoiceToMotionGraphics={handleSelectHistoryVoiceToMotionGraphics}
           videoHistoryItems={videoHistoryItems}
           onDeleteVideoItem={handleDeleteVideoItem}
           onClearAllVideos={handleClearAllVideos}

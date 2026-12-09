@@ -151,6 +151,7 @@ export const Header: React.FC<HeaderProps> = ({
       <button
         type="button"
         onClick={() => {
+          window.dispatchEvent(new CustomEvent('playvear-refresh-credits'));
           window.dispatchEvent(new CustomEvent('open-credits-modal'));
         }}
         title="Add Credits (Deposit)"
