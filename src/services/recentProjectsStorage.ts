@@ -1,5 +1,12 @@
 import { WordItem, ImageOverlayItem, SubtitleStyle } from '../auto-caption/types';
 import { VideoMetadata } from '../auto-caption/utils/videoAspectDetector';
+import {
+  RECENT_PROJECTS_UPDATED_EVENT,
+  resolveUserScope,
+  setActiveUserStorageScope,
+} from './userStorageScope';
+
+export { RECENT_PROJECTS_UPDATED_EVENT };
 
 export type RecentProjectStep = 'review_text' | 'select_style';
 
@@ -34,21 +41,33 @@ export interface LoadedRecentProject extends RecentProjectData {
   videoFile?: File | null;
 }
 
-const META_STORAGE_KEY = 'playvear_recent_projects_meta_v1';
+const META_STORAGE_KEY_PREFIX = 'playvear_recent_projects_meta_v1_';
+const LEGACY_META_STORAGE_KEY = 'playvear_recent_projects_meta_v1';
 const LEGACY_STORAGE_KEY = 'playvear_recent_projects_v1';
 const DB_NAME = 'playvear_recent_projects_db';
 const DB_VERSION = 1;
 const PROJECTS_STORE = 'projects';
 const VIDEOS_STORE = 'videos';
 export const MAX_RECENT_PROJECTS = 3;
-export const RECENT_PROJECTS_UPDATED_EVENT = 'recent-projects-updated';
 
 const savedVideoIdCache = new Set<string>();
+
+function getMetaStorageKey(scope: string): string {
+  return `${META_STORAGE_KEY_PREFIX}${scope}`;
+}
+
+function getScopedRecordKey(scope: string, id: string): string {
+  return `${scope}::${id}`;
+}
 
 function emitRecentProjectsUpdated(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(RECENT_PROJECTS_UPDATED_EVENT));
   }
+}
+
+export function setRecentProjectsUserScope(userId?: string | null): void {
+  setActiveUserStorageScope(userId);
 }
 
 function openRecentProjectsDB(): Promise<IDBDatabase | null> {
@@ -76,21 +95,25 @@ function openRecentProjectsDB(): Promise<IDBDatabase | null> {
   });
 }
 
-function writeMetaList(list: RecentProjectMeta[]): void {
+function writeMetaList(list: RecentProjectMeta[], scope: string): void {
   try {
-    localStorage.setItem(META_STORAGE_KEY, JSON.stringify(list.slice(0, MAX_RECENT_PROJECTS)));
+    localStorage.setItem(getMetaStorageKey(scope), JSON.stringify(list.slice(0, MAX_RECENT_PROJECTS)));
   } catch (err) {
     console.warn('Failed to write recent project metadata:', err);
   }
 }
 
-export function getRecentProjectsMeta(): RecentProjectMeta[] {
+export function getRecentProjectsMeta(userId?: string | null): RecentProjectMeta[] {
   try {
-    // Clean up any legacy full-payload localStorage key if present
+    // Clean up legacy unscoped keys if present so old data never leaks across accounts
     if (localStorage.getItem(LEGACY_STORAGE_KEY)) {
       localStorage.removeItem(LEGACY_STORAGE_KEY);
     }
-    const raw = localStorage.getItem(META_STORAGE_KEY);
+    if (localStorage.getItem(LEGACY_META_STORAGE_KEY)) {
+      localStorage.removeItem(LEGACY_META_STORAGE_KEY);
+    }
+    const scope = resolveUserScope(userId);
+    const raw = localStorage.getItem(getMetaStorageKey(scope));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -103,17 +126,18 @@ export function getRecentProjectsMeta(): RecentProjectMeta[] {
   }
 }
 
-export function invalidateRecentProjectVideoCache(id: string): void {
+export function invalidateRecentProjectVideoCache(id: string, userId?: string | null): void {
   if (id) {
-    savedVideoIdCache.delete(id);
+    const scope = resolveUserScope(userId);
+    savedVideoIdCache.delete(getScopedRecordKey(scope, id));
   }
 }
 
-async function hasStoredVideoBlob(db: IDBDatabase, id: string): Promise<boolean> {
+async function hasStoredVideoBlob(db: IDBDatabase, recordKey: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction([VIDEOS_STORE], 'readonly');
-      const req = tx.objectStore(VIDEOS_STORE).get(id);
+      const req = tx.objectStore(VIDEOS_STORE).get(recordKey);
       req.onsuccess = () => {
         const val = req.result as Blob | undefined;
         resolve(Boolean(val && typeof val.size === 'number' && val.size > 0));
@@ -128,8 +152,11 @@ async function hasStoredVideoBlob(db: IDBDatabase, id: string): Promise<boolean>
 
 export async function saveRecentProject(
   project: Omit<RecentProjectData, 'updatedAt'>,
-  videoFile?: File | null
+  videoFile?: File | null,
+  userId?: string | null
 ): Promise<void> {
+  const scope = resolveUserScope(userId);
+  const recordKey = getScopedRecordKey(scope, project.id);
   const now = Date.now();
   const normalizedData: RecentProjectData = {
     ...project,
@@ -149,12 +176,12 @@ export async function saveRecentProject(
       Boolean(project.style?.motionExplainerPlan),
   };
 
-  const existingMeta = getRecentProjectsMeta().filter((m) => m.id !== project.id);
+  const existingMeta = getRecentProjectsMeta(scope).filter((m) => m.id !== project.id);
   const combined = [nextMetaItem, ...existingMeta];
   const kept = combined.slice(0, MAX_RECENT_PROJECTS);
   const evictedIds = combined.slice(MAX_RECENT_PROJECTS).map((m) => m.id);
 
-  writeMetaList(kept);
+  writeMetaList(kept, scope);
   emitRecentProjectsUpdated();
 
   const db = await openRecentProjectsDB();
@@ -163,10 +190,10 @@ export async function saveRecentProject(
   // Prepare detached in-memory Blob BEFORE starting the IndexedDB write transaction
   // so mobile content:// file descriptors remain readable after browser reloads.
   let videoBlobToStore: Blob | null = null;
-  if (videoFile && videoFile.size > 0 && !savedVideoIdCache.has(project.id)) {
-    const alreadyStored = await hasStoredVideoBlob(db, project.id);
+  if (videoFile && videoFile.size > 0 && !savedVideoIdCache.has(recordKey)) {
+    const alreadyStored = await hasStoredVideoBlob(db, recordKey);
     if (alreadyStored) {
-      savedVideoIdCache.add(project.id);
+      savedVideoIdCache.add(recordKey);
     } else {
       try {
         const ab = await videoFile.arrayBuffer();
@@ -185,21 +212,22 @@ export async function saveRecentProject(
       const projectsStore = tx.objectStore(PROJECTS_STORE);
       const videosStore = tx.objectStore(VIDEOS_STORE);
 
-      projectsStore.put(normalizedData, project.id);
+      projectsStore.put(normalizedData, recordKey);
 
       if (videoBlobToStore && videoBlobToStore.size > 0) {
-        videosStore.put(videoBlobToStore, project.id);
+        videosStore.put(videoBlobToStore, recordKey);
       }
 
       for (const oldId of evictedIds) {
-        projectsStore.delete(oldId);
-        videosStore.delete(oldId);
-        savedVideoIdCache.delete(oldId);
+        const oldRecordKey = getScopedRecordKey(scope, oldId);
+        projectsStore.delete(oldRecordKey);
+        videosStore.delete(oldRecordKey);
+        savedVideoIdCache.delete(oldRecordKey);
       }
 
       tx.oncomplete = () => {
         if (videoBlobToStore && videoBlobToStore.size > 0) {
-          savedVideoIdCache.add(project.id);
+          savedVideoIdCache.add(recordKey);
         }
         resolve();
       };
@@ -211,7 +239,12 @@ export async function saveRecentProject(
   });
 }
 
-export async function loadRecentProjectById(id: string): Promise<LoadedRecentProject | null> {
+export async function loadRecentProjectById(
+  id: string,
+  userId?: string | null
+): Promise<LoadedRecentProject | null> {
+  const scope = resolveUserScope(userId);
+  const recordKey = getScopedRecordKey(scope, id);
   const db = await openRecentProjectsDB();
   if (!db) return null;
 
@@ -221,8 +254,8 @@ export async function loadRecentProjectById(id: string): Promise<LoadedRecentPro
       const projectsStore = tx.objectStore(PROJECTS_STORE);
       const videosStore = tx.objectStore(VIDEOS_STORE);
 
-      const projReq = projectsStore.get(id);
-      const vidReq = videosStore.get(id);
+      const projReq = projectsStore.get(recordKey);
+      const vidReq = videosStore.get(recordKey);
 
       let projectData: RecentProjectData | null = null;
       let storedBlob: Blob | File | null = null;
@@ -250,7 +283,7 @@ export async function loadRecentProjectById(id: string): Promise<LoadedRecentPro
               { type: storedBlob.type || 'video/mp4' }
             );
           }
-          savedVideoIdCache.add(id);
+          savedVideoIdCache.add(recordKey);
         }
         resolve({
           ...projectData,
@@ -265,10 +298,12 @@ export async function loadRecentProjectById(id: string): Promise<LoadedRecentPro
   });
 }
 
-export async function deleteRecentProject(id: string): Promise<void> {
-  const nextMeta = getRecentProjectsMeta().filter((m) => m.id !== id);
-  writeMetaList(nextMeta);
-  savedVideoIdCache.delete(id);
+export async function deleteRecentProject(id: string, userId?: string | null): Promise<void> {
+  const scope = resolveUserScope(userId);
+  const recordKey = getScopedRecordKey(scope, id);
+  const nextMeta = getRecentProjectsMeta(scope).filter((m) => m.id !== id);
+  writeMetaList(nextMeta, scope);
+  savedVideoIdCache.delete(recordKey);
   emitRecentProjectsUpdated();
 
   const db = await openRecentProjectsDB();
@@ -277,8 +312,8 @@ export async function deleteRecentProject(id: string): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction([PROJECTS_STORE, VIDEOS_STORE], 'readwrite');
-      tx.objectStore(PROJECTS_STORE).delete(id);
-      tx.objectStore(VIDEOS_STORE).delete(id);
+      tx.objectStore(PROJECTS_STORE).delete(recordKey);
+      tx.objectStore(VIDEOS_STORE).delete(recordKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -287,12 +322,19 @@ export async function deleteRecentProject(id: string): Promise<void> {
   });
 }
 
-export async function clearRecentProjects(): Promise<void> {
+export async function clearRecentProjects(userId?: string | null): Promise<void> {
+  const scope = resolveUserScope(userId);
+  const existingIds = getRecentProjectsMeta(scope).map((m) => m.id);
+  const scopePrefix = `${scope}::`;
+
   try {
-    localStorage.removeItem(META_STORAGE_KEY);
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    localStorage.removeItem(getMetaStorageKey(scope));
   } catch {}
-  savedVideoIdCache.clear();
+  for (const key of Array.from(savedVideoIdCache)) {
+    if (key.startsWith(scopePrefix)) {
+      savedVideoIdCache.delete(key);
+    }
+  }
   emitRecentProjectsUpdated();
 
   const db = await openRecentProjectsDB();
@@ -301,10 +343,33 @@ export async function clearRecentProjects(): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction([PROJECTS_STORE, VIDEOS_STORE], 'readwrite');
-      tx.objectStore(PROJECTS_STORE).clear();
-      tx.objectStore(VIDEOS_STORE).clear();
+      const projectsStore = tx.objectStore(PROJECTS_STORE);
+      const videosStore = tx.objectStore(VIDEOS_STORE);
+
+      for (const id of existingIds) {
+        const rk = getScopedRecordKey(scope, id);
+        projectsStore.delete(rk);
+        videosStore.delete(rk);
+      }
+
+      const deleteMatchingKeys = (store: IDBObjectStore) => {
+        const keysReq = store.getAllKeys();
+        keysReq.onsuccess = () => {
+          const allKeys = Array.isArray(keysReq.result) ? keysReq.result : [];
+          for (const key of allKeys) {
+            if (typeof key === 'string' && key.startsWith(scopePrefix)) {
+              store.delete(key);
+            }
+          }
+        };
+      };
+
+      deleteMatchingKeys(projectsStore);
+      deleteMatchingKeys(videosStore);
+
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }

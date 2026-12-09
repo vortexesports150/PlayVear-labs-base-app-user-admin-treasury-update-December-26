@@ -63,8 +63,10 @@ import { RecentProjectsModal } from './auto-caption/components/RecentProjectsMod
 import {
   LoadedRecentProject,
   getRecentProjectsMeta,
+  setRecentProjectsUserScope,
   RECENT_PROJECTS_UPDATED_EVENT,
 } from './services/recentProjectsStorage';
+import { setActiveUserStorageScope } from './services/userStorageScope';
 import { generatePlayVearFileName } from './utils/fileNameHelper';
 import {
   generateSrtContent,
@@ -259,6 +261,8 @@ export default function App() {
     setAutoCaptionFreeUsed(0);
     setAccessPassData(null);
     setShowGoogleAuthModal(false);
+    setIsRecentProjectsOpen(false);
+    setPendingRecentProject(null);
     try {
       if (prevUid) {
         localStorage.removeItem(`playvear_cached_credits_${prevUid}`);
@@ -602,18 +606,20 @@ export default function App() {
   const [historyItems, setHistoryItems] = useState<HistoryVoiceItem[]>([]);
   const [videoHistoryItems, setVideoHistoryItems] = useState<HistoryVideoItem[]>([]);
 
-  const loadVideoHistory = () => {
-    getAllVideosFromDevice()
+  const loadVideoHistory = React.useCallback((uid?: string | null) => {
+    const targetUid = uid !== undefined ? uid : (googleUser?.uid ?? null);
+    getAllVideosFromDevice(targetUid)
       .then((items) => setVideoHistoryItems(items))
       .catch((err) => console.warn('Error loading video history from device storage:', err));
-  };
+  }, [googleUser?.uid]);
 
   useEffect(() => {
-    loadVideoHistory();
-    const handleVideoSaved = () => loadVideoHistory();
+    const activeUid = googleUser?.uid ?? null;
+    loadVideoHistory(activeUid);
+    const handleVideoSaved = () => loadVideoHistory(activeUid);
     window.addEventListener('video-saved-to-history', handleVideoSaved);
     return () => window.removeEventListener('video-saved-to-history', handleVideoSaved);
-  }, []);
+  }, [googleUser?.uid, loadVideoHistory]);
 
   // Double tap exit toast indicator
   const [showExitToast, setShowExitToast] = useState<boolean>(false);
@@ -682,10 +688,13 @@ export default function App() {
     };
   }, []);
 
-  // Load persistent history items from IndexedDB
+  // Load persistent voice history items from IndexedDB scoped to active Google account
   useEffect(() => {
     let mounted = true;
-    getAllVoicesFromDevice()
+    const activeUid = googleUser?.uid ?? null;
+    setActiveUserStorageScope(activeUid);
+    setRecentProjectsUserScope(activeUid);
+    getAllVoicesFromDevice(activeUid)
       .then((items: HistoryVoiceItem[]) => {
         if (mounted) setHistoryItems(items);
       })
@@ -693,14 +702,16 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [googleUser?.uid]);
 
   useEffect(() => {
-    const syncCount = () => setRecentProjectsCount(getRecentProjectsMeta().length);
+    const activeUid = googleUser?.uid ?? null;
+    setActiveUserStorageScope(activeUid);
+    const syncCount = () => setRecentProjectsCount(getRecentProjectsMeta(activeUid).length);
     syncCount();
     window.addEventListener(RECENT_PROJECTS_UPDATED_EVENT, syncCount);
     return () => window.removeEventListener(RECENT_PROJECTS_UPDATED_EVENT, syncCount);
-  }, []);
+  }, [googleUser?.uid]);
 
   // Register all top-level App modals & dropdowns on the hardware back button stack
   useBackButton(Boolean(googleUser && showAccessPassModal), () => setShowAccessPassModal(false), 20);
@@ -1151,17 +1162,20 @@ export default function App() {
           ? generateSrtFromWordTimestamps(exactTimestamps)
           : undefined;
 
-      saveVoiceToDevice({
-        character: selectedCharacter,
-        script: script.trim(),
-        audioBase64: data.audioBase64,
-        mimeType: resolvedMime,
-        format: resolvedFormat,
-        duration: exactDuration,
-        srtContent: exactSrtContent,
-        wordTimestamps: exactTimestamps,
-        hasExactSrt: Boolean(exactTimestamps && exactTimestamps.length > 0),
-      })
+      saveVoiceToDevice(
+        {
+          character: selectedCharacter,
+          script: script.trim(),
+          audioBase64: data.audioBase64,
+          mimeType: resolvedMime,
+          format: resolvedFormat,
+          duration: exactDuration,
+          srtContent: exactSrtContent,
+          wordTimestamps: exactTimestamps,
+          hasExactSrt: Boolean(exactTimestamps && exactTimestamps.length > 0),
+        },
+        googleUser?.uid ?? null
+      )
         .then((savedItem) => {
           setHistoryItems((prev) => [savedItem, ...prev]);
         })
@@ -1256,22 +1270,22 @@ export default function App() {
   };
 
   const handleDeleteHistoryItem = async (id: string) => {
-    await deleteVoiceFromDevice(id);
+    await deleteVoiceFromDevice(id, googleUser?.uid ?? null);
     setHistoryItems((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleClearAllHistory = async () => {
-    await clearAllVoicesFromDevice();
+    await clearAllVoicesFromDevice(googleUser?.uid ?? null);
     setHistoryItems([]);
   };
 
   const handleDeleteVideoItem = async (id: string) => {
-    await deleteVideoFromDevice(id);
+    await deleteVideoFromDevice(id, googleUser?.uid ?? null);
     setVideoHistoryItems((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleClearAllVideos = async () => {
-    await clearAllVideosFromDevice();
+    await clearAllVideosFromDevice(googleUser?.uid ?? null);
     setVideoHistoryItems([]);
   };
 
@@ -1962,6 +1976,7 @@ export default function App() {
         <RecentProjectsModal
           isOpen={isRecentProjectsOpen}
           onClose={() => setIsRecentProjectsOpen(false)}
+          userId={googleUser?.uid ?? null}
           onOpenProject={(loadedProject) => {
             setPendingRecentProject(loadedProject);
             setActiveMainTab('step3_autocaption');
@@ -2035,10 +2050,11 @@ export default function App() {
                 } catch (e) {
                   console.warn('Could not save cloned voices:', e);
                 }
+              } else {
+                try {
+                  localStorage.setItem('playvear_v4_voices_guest', JSON.stringify(updated));
+                } catch {}
               }
-              try {
-                localStorage.setItem('playvear_v4_voices', JSON.stringify(updated));
-              } catch {}
               return updated;
             });
             setSelectedClonedVoiceId((prev) => {

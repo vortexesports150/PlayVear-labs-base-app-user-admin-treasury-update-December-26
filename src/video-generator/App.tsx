@@ -82,7 +82,9 @@ import {
   saveRecentCustomImageToStorage,
   loadSlotPhotosFromStorage,
   loadMultiScenePhotosFromStorage,
+  getRecentCustomImageLsKey,
 } from '../services/slotPhotosStorage';
+import { USER_STORAGE_SCOPE_CHANGED_EVENT } from '../services/userStorageScope';
 import {
   verifyFacesWithServer,
   computeSha256HexPrefix,
@@ -179,7 +181,11 @@ export default function VideoGeneratorScreen({
     };
 
     window.addEventListener('storage', handleSyncAuth);
-    return () => window.removeEventListener('storage', handleSyncAuth);
+    window.addEventListener(USER_STORAGE_SCOPE_CHANGED_EVENT, handleSyncAuth);
+    return () => {
+      window.removeEventListener('storage', handleSyncAuth);
+      window.removeEventListener(USER_STORAGE_SCOPE_CHANGED_EVENT, handleSyncAuth);
+    };
   }, []);
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -237,10 +243,10 @@ export default function VideoGeneratorScreen({
   const [keyPrefix, setKeyPrefix] = useState<string | null>(null);
   const [isApiModalOpen, setIsApiModalOpen] = useState(false);
 
-  // User's Recently Uploaded Custom Image (persisted in localStorage) — NEVER a sample preset
+  // User's Recently Uploaded Custom Image (persisted in account-scoped localStorage) — NEVER a sample preset
   const [recentCustomImage, setRecentCustomImage] = useState<string | null>(() => {
     try {
-      const saved = localStorage.getItem('playvear_recent_custom_image');
+      const saved = localStorage.getItem(getRecentCustomImageLsKey());
       return saved && !isBuiltInSampleImage(saved) ? saved : null;
     } catch {
       return null;
@@ -250,7 +256,7 @@ export default function VideoGeneratorScreen({
   // Attached Media in Bottom Input Box (Starts with user's own uploaded image if any, NEVER a sample preset)
   const [attachedImage, setAttachedImage] = useState<string | null>(() => {
     try {
-      const saved = localStorage.getItem('playvear_recent_custom_image');
+      const saved = localStorage.getItem(getRecentCustomImageLsKey());
       return saved && !isBuiltInSampleImage(saved) ? saved : null;
     } catch {
       return null;
@@ -258,7 +264,7 @@ export default function VideoGeneratorScreen({
   });
   const [attachedImageName, setAttachedImageName] = useState<string>(() => {
     try {
-      const saved = localStorage.getItem('playvear_recent_custom_image');
+      const saved = localStorage.getItem(getRecentCustomImageLsKey());
       return saved && !isBuiltInSampleImage(saved) ? 'Custom Photo' : '';
     } catch {
       return '';
@@ -266,7 +272,7 @@ export default function VideoGeneratorScreen({
   });
   const [attachedReferenceImages, setAttachedReferenceImages] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('playvear_recent_custom_image');
+      const saved = localStorage.getItem(getRecentCustomImageLsKey());
       return saved && !isBuiltInSampleImage(saved) ? [saved] : [];
     } catch {
       return [];
@@ -635,13 +641,20 @@ export default function VideoGeneratorScreen({
     saveRecentCustomImageToStorage(primary).catch(() => {});
     if (primary.startsWith('https://')) {
       try {
-        localStorage.setItem('playvear_recent_custom_image', primary);
+        localStorage.setItem(getRecentCustomImageLsKey(), primary);
       } catch {}
     }
   };
 
-  useEffect(() => {
-    checkConfigStatus();
+  const hydrateScopedUserImages = React.useCallback((resetExisting: boolean) => {
+    if (resetExisting) {
+      setRecentCustomImage(null);
+      setAttachedImage(null);
+      setAttachedReferenceImages([]);
+      setAttachedImageName('');
+      setSavedMultiSceneImages([]);
+    }
+
     Promise.all([
       loadRecentCustomImageFromStorage().catch(() => null),
       loadMultiScenePhotosFromStorage().catch(() => null),
@@ -657,9 +670,7 @@ export default function VideoGeneratorScreen({
           typeof img === 'string' && img.length > 0 && !isBuiltInSampleImage(img)
       );
 
-      if (compactedMulti.length > 0) {
-        setSavedMultiSceneImages(compactedMulti);
-      }
+      setSavedMultiSceneImages(compactedMulti);
 
       const candidateCustom =
         (savedRecent && !isBuiltInSampleImage(savedRecent) ? savedRecent : null) ||
@@ -672,13 +683,13 @@ export default function VideoGeneratorScreen({
 
       if (candidateCustom && !isBuiltInSampleImage(candidateCustom)) {
         setRecentCustomImage(candidateCustom);
-        setAttachedImage((prev) => (prev && !isBuiltInSampleImage(prev) ? prev : candidateCustom));
+        setAttachedImage((prev) => (!resetExisting && prev && !isBuiltInSampleImage(prev) ? prev : candidateCustom));
         setAttachedReferenceImages((prev) => {
-          if (prev.length > 0 && !prev.some((p) => isBuiltInSampleImage(p))) return prev;
+          if (!resetExisting && prev.length > 0 && !prev.some((p) => isBuiltInSampleImage(p))) return prev;
           return compactedMulti.length > 0 ? compactedMulti : [candidateCustom];
         });
         setAttachedImageName((prev) =>
-          prev
+          !resetExisting && prev
             ? prev
             : compactedMulti.length > 1
             ? `Multi Scene (${compactedMulti.length} Scenes)`
@@ -686,6 +697,19 @@ export default function VideoGeneratorScreen({
         );
       }
     });
+  }, []);
+
+  useEffect(() => {
+    const onScopeChanged = () => {
+      hydrateScopedUserImages(true);
+    };
+    window.addEventListener(USER_STORAGE_SCOPE_CHANGED_EVENT, onScopeChanged);
+    return () => window.removeEventListener(USER_STORAGE_SCOPE_CHANGED_EVENT, onScopeChanged);
+  }, [hydrateScopedUserImages]);
+
+  useEffect(() => {
+    checkConfigStatus();
+    hydrateScopedUserImages(false);
 
     // If incoming audio provided from Step 1, load it cleanly without ever attaching sample preset images
     if (initialAudio) {
@@ -758,7 +782,7 @@ export default function VideoGeneratorScreen({
       setErrorMessage(null);
       saveRecentCustomImageToStorage(imageResult).catch(() => {});
       try {
-        localStorage.setItem('playvear_recent_custom_image', imageResult);
+        localStorage.setItem(getRecentCustomImageLsKey(), imageResult);
       } catch (err) {
         console.warn('Failed to save recent custom image to localStorage:', err);
       }
@@ -1706,15 +1730,18 @@ export default function VideoGeneratorScreen({
       // Immediately cache and save video directly to device IndexedDB
       const videoTitle = `AI Presenter Video (${resLabel})`;
 
-      saveVideoToDevice({
-        title: videoTitle,
-        videoUrl: finalVideoUrl,
-        thumbnailUrl: safeImageUrl,
-        duration: billDuration,
-        resolution: resLabel,
-        model: modelLabel,
-        prompt: finalPrompt || 'AI Presenter Video',
-      }).catch((err) => console.warn('Failed to cache video to local device storage:', err));
+      saveVideoToDevice(
+        {
+          title: videoTitle,
+          videoUrl: finalVideoUrl,
+          thumbnailUrl: safeImageUrl,
+          duration: billDuration,
+          resolution: resLabel,
+          model: modelLabel,
+          prompt: finalPrompt || 'AI Presenter Video',
+        },
+        currentUser?.id || null
+      ).catch((err) => console.warn('Failed to cache video to local device storage:', err));
 
       // After showing 'Generation Done' in the marked area, smoothly glide down to the video player
       setTimeout(() => {

@@ -15,12 +15,14 @@ interface RecentProjectsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenProject: (project: LoadedRecentProject) => void;
+  userId?: string | null;
 }
 
 export const RecentProjectsModal: React.FC<RecentProjectsModalProps> = ({
   isOpen,
   onClose,
   onOpenProject,
+  userId,
 }) => {
   const [projects, setProjects] = useState<RecentProjectMeta[]>([]);
   const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null);
@@ -29,8 +31,8 @@ export const RecentProjectsModal: React.FC<RecentProjectsModalProps> = ({
   useBackButton(isOpen, onClose, 35);
 
   const refreshList = useCallback(() => {
-    setProjects(getRecentProjectsMeta());
-  }, []);
+    setProjects(getRecentProjectsMeta(userId));
+  }, [userId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -50,10 +52,10 @@ export const RecentProjectsModal: React.FC<RecentProjectsModalProps> = ({
     setLoadError(null);
     setLoadingProjectId(meta.id);
     try {
-      const loaded = await loadRecentProjectById(meta.id);
+      const loaded = await loadRecentProjectById(meta.id, userId);
       if (!loaded) {
         setLoadError('Saved project data was cleared by browser storage.');
-        await deleteRecentProject(meta.id);
+        await deleteRecentProject(meta.id, userId);
         refreshList();
         return;
       }
@@ -68,12 +70,12 @@ export const RecentProjectsModal: React.FC<RecentProjectsModalProps> = ({
 
   const handleDeleteOne = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    await deleteRecentProject(id);
+    await deleteRecentProject(id, userId);
     refreshList();
   };
 
   const handleClear = async () => {
-    await clearRecentProjects();
+    await clearRecentProjects(userId);
     setProjects([]);
   };
 

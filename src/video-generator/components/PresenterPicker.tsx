@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Upload, User, Check } from 'lucide-react';
 import { PRESET_PRESENTERS } from '../data/presets';
 import { PresetPresenter } from '../types';
+import { getRecentCustomImageLsKey } from '../../services/slotPhotosStorage';
 
 interface PresenterPickerProps {
   selectedImageUrl: string;
@@ -89,7 +90,7 @@ export const PresenterPicker: React.FC<PresenterPickerProps> = ({
             reader.onload = () => {
               if (typeof reader.result === 'string') {
                 try {
-                  localStorage.setItem('playvear_recent_custom_image', reader.result);
+                  localStorage.setItem(getRecentCustomImageLsKey(), reader.result);
                 } catch {}
                 onSelectImage(reader.result, file.name);
               }
@@ -100,7 +101,7 @@ export const PresenterPicker: React.FC<PresenterPickerProps> = ({
         {(() => {
           let recentImg: string | null = null;
           try {
-            recentImg = localStorage.getItem('playvear_recent_custom_image');
+            recentImg = localStorage.getItem(getRecentCustomImageLsKey());
           } catch {}
           
           if (recentImg) {

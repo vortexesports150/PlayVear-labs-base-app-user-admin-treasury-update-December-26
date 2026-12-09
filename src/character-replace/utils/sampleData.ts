@@ -3,6 +3,7 @@ import sideLeftImg from '../assets/images/char_side_left.webp';
 import sideRightImg from '../assets/images/char_side_right.webp';
 import smileImg from '../assets/images/char_smile.webp';
 import { CharacterAngleSlot, VideoAsset } from '../types';
+import { getScopedRecordKey, getScopedStorageKey, resolveUserScope } from '../../services/userStorageScope';
 
 export const SAMPLE_VIDEOS: VideoAsset[] = [];
 
@@ -110,10 +111,15 @@ export async function generateCompositeCharacterSheet(images: string[]): Promise
   });
 }
 
-export const CHARACTER_STORAGE_KEY = 'playvear_user_custom_slots_v1';
+export const CHARACTER_STORAGE_KEY_PREFIX = 'playvear_user_custom_slots_v1';
+const LEGACY_CHARACTER_STORAGE_KEY = 'playvear_user_custom_slots_v1';
 
-// In-memory cache fallback in case localStorage or IndexedDB is restricted
-let memorySlotsCache: CharacterAngleSlot[] | null = null;
+// In-memory cache per user scope fallback in case localStorage or IndexedDB is restricted
+const memorySlotsCacheByScope = new Map<string, CharacterAngleSlot[]>();
+
+function getScopedCharacterStorageKey(): string {
+  return getScopedStorageKey(CHARACTER_STORAGE_KEY_PREFIX);
+}
 
 // IndexedDB Helper for permanent robust storage
 function openSlotsDB(): Promise<IDBDatabase | null> {
@@ -153,7 +159,7 @@ export async function saveSlotsToIDB(slots: CharacterAngleSlot[]): Promise<void>
       ...(s.token ? { token: s.token } : {}),
       ...(s.verifiedAt ? { verifiedAt: s.verifiedAt } : {}),
     }));
-    store.put({ key: 'custom_slots', data: cleanSlots });
+    store.put({ key: getScopedRecordKey('custom_slots'), data: cleanSlots });
   } catch (err) {
     console.warn('IDB write failed:', err);
   }
@@ -161,17 +167,18 @@ export async function saveSlotsToIDB(slots: CharacterAngleSlot[]): Promise<void>
 
 export async function loadSlotsFromIDB(): Promise<CharacterAngleSlot[] | null> {
   try {
+    const scope = resolveUserScope();
     const db = await openSlotsDB();
     if (!db) return null;
     return new Promise((resolve) => {
       try {
         const tx = db.transaction('slots', 'readonly');
         const store = tx.objectStore('slots');
-        const req = store.get('custom_slots');
+        const req = store.get(getScopedRecordKey('custom_slots', scope));
         req.onsuccess = () => {
           const val = req.result?.data;
           if (Array.isArray(val) && val.length === 4 && val.some((s: any) => Boolean(s.url))) {
-            memorySlotsCache = val as CharacterAngleSlot[];
+            memorySlotsCacheByScope.set(scope, val as CharacterAngleSlot[]);
             resolve(val);
           } else {
             resolve(null);
@@ -193,7 +200,7 @@ export async function clearSlotsFromIDB(): Promise<void> {
     if (!db) return;
     const tx = db.transaction('slots', 'readwrite');
     const store = tx.objectStore('slots');
-    store.delete('custom_slots');
+    store.delete(getScopedRecordKey('custom_slots'));
   } catch (err) {
     console.warn('IDB delete failed:', err);
   }
@@ -297,7 +304,7 @@ export async function saveVideoGalleryToIDB(videos: VideoAsset[], selectedId: st
     }));
 
     store.put({
-      key: 'custom_video_gallery_list',
+      key: getScopedRecordKey('custom_video_gallery_list'),
       items: storableItems,
       selectedId: selectedId || null,
       updatedAt: Date.now()
@@ -318,7 +325,7 @@ export async function loadVideoGalleryFromIDB(): Promise<{ videos: VideoAsset[];
       try {
         const tx = db.transaction('slots', 'readonly');
         const store = tx.objectStore('slots');
-        const req = store.get('custom_video_gallery_list');
+        const req = store.get(getScopedRecordKey('custom_video_gallery_list'));
         req.onsuccess = () => {
           const res = req.result;
           if (res && Array.isArray(res.items) && res.items.length > 0) {
@@ -383,7 +390,7 @@ export async function clearVideoGalleryFromIDB(): Promise<void> {
     if (!db) return;
     const tx = db.transaction('slots', 'readwrite');
     const store = tx.objectStore('slots');
-    store.delete('custom_video_gallery_list');
+    store.delete(getScopedRecordKey('custom_video_gallery_list'));
   } catch (err) {
     console.warn('Failed to clear video gallery from IDB:', err);
   }
@@ -399,7 +406,7 @@ export async function saveVideoToIDB(file: File): Promise<void> {
     const tx = db.transaction('slots', 'readwrite');
     const store = tx.objectStore('slots');
     store.put({
-      key: 'custom_video_file',
+      key: getScopedRecordKey('custom_video_file'),
       blob: file,
       name: file.name,
       type: file.type,
@@ -422,7 +429,7 @@ export async function loadVideoFromIDB(): Promise<VideoAsset | null> {
       try {
         const tx = db.transaction('slots', 'readonly');
         const store = tx.objectStore('slots');
-        const req = store.get('custom_video_file');
+        const req = store.get(getScopedRecordKey('custom_video_file'));
         req.onsuccess = () => {
           const res = req.result;
           if (res && res.blob) {
@@ -460,7 +467,7 @@ export async function clearVideoFromIDB(): Promise<void> {
     if (!db) return;
     const tx = db.transaction('slots', 'readwrite');
     const store = tx.objectStore('slots');
-    store.delete('custom_video_file');
+    store.delete(getScopedRecordKey('custom_video_file'));
   } catch (err) {
     console.warn('Failed to clear video from IDB:', err);
   }
@@ -470,18 +477,26 @@ export async function clearVideoFromIDB(): Promise<void> {
  * Loads custom character slots saved in localStorage (or memory cache)
  */
 export function loadSavedCustomSlots(): CharacterAngleSlot[] | null {
-  if (memorySlotsCache && memorySlotsCache.some((s) => Boolean(s.url))) {
-    return memorySlotsCache;
+  const scope = resolveUserScope();
+  try {
+    if (localStorage.getItem(LEGACY_CHARACTER_STORAGE_KEY)) {
+      localStorage.removeItem(LEGACY_CHARACTER_STORAGE_KEY);
+    }
+  } catch {}
+  const cached = memorySlotsCacheByScope.get(scope);
+  if (cached && cached.some((s) => Boolean(s.url))) {
+    return cached;
   }
   try {
-    const raw = localStorage.getItem(CHARACTER_STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedCharacterStorageKey());
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length === 4) {
         const hasImage = parsed.some((s) => typeof s?.url === 'string' && s.url.length > 0);
         if (hasImage) {
-          memorySlotsCache = parsed as CharacterAngleSlot[];
-          return memorySlotsCache;
+          const typed = parsed as CharacterAngleSlot[];
+          memorySlotsCacheByScope.set(scope, typed);
+          return typed;
         }
       }
     }
@@ -495,6 +510,8 @@ export function loadSavedCustomSlots(): CharacterAngleSlot[] | null {
  * Saves custom character slots to localStorage, memory, and IndexedDB
  */
 export function saveCustomSlots(slots: CharacterAngleSlot[]): void {
+  const scope = resolveUserScope();
+  const storageKey = getScopedCharacterStorageKey();
   const cleanSlots = slots.map((s) => ({
     id: s.id,
     type: s.type,
@@ -505,14 +522,14 @@ export function saveCustomSlots(slots: CharacterAngleSlot[]): void {
     ...(s.verifiedAt ? { verifiedAt: s.verifiedAt } : {}),
   }));
 
-  memorySlotsCache = cleanSlots;
+  memorySlotsCacheByScope.set(scope, cleanSlots);
 
   try {
-    localStorage.setItem(CHARACTER_STORAGE_KEY, JSON.stringify(cleanSlots));
+    localStorage.setItem(storageKey, JSON.stringify(cleanSlots));
   } catch (err) {
     console.warn('Failed to save character slots to localStorage:', err);
     try {
-      localStorage.removeItem(CHARACTER_STORAGE_KEY);
+      localStorage.removeItem(storageKey);
     } catch {}
   }
 
@@ -524,9 +541,10 @@ export function saveCustomSlots(slots: CharacterAngleSlot[]): void {
  * Clears saved custom character slots from localStorage, memory, and IndexedDB
  */
 export function clearSavedCustomSlots(): void {
-  memorySlotsCache = null;
+  const scope = resolveUserScope();
+  memorySlotsCacheByScope.delete(scope);
   try {
-    localStorage.removeItem(CHARACTER_STORAGE_KEY);
+    localStorage.removeItem(getScopedCharacterStorageKey());
   } catch (err) {
     console.warn('Failed to clear character slots from localStorage:', err);
   }

@@ -1405,23 +1405,29 @@ export default function App({
 
   const latestSnapshotRef = React.useRef<ReturnType<typeof buildProjectSnapshot>>(null);
   latestSnapshotRef.current = buildProjectSnapshot();
+  const latestUserIdRef = React.useRef<string | null | undefined>(userId);
+  latestUserIdRef.current = userId;
+  const prevAuthUserIdRef = React.useRef<string | null>(userId || null);
 
   useEffect(() => {
+    if (prevAuthUserIdRef.current && prevAuthUserIdRef.current !== (userId || null)) {
+      return;
+    }
     const snap = buildProjectSnapshot();
     if (!snap) return;
 
     const timer = setTimeout(() => {
-      void saveRecentProject(snap.payload, snap.file);
+      void saveRecentProject(snap.payload, snap.file, userId ?? null);
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [buildProjectSnapshot]);
+  }, [buildProjectSnapshot, userId]);
 
   useEffect(() => {
     const flushSave = () => {
       const snap = latestSnapshotRef.current;
       if (snap) {
-        void saveRecentProject(snap.payload, snap.file);
+        void saveRecentProject(snap.payload, snap.file, latestUserIdRef.current ?? null);
       }
     };
     window.addEventListener('pagehide', flushSave);
@@ -1640,7 +1646,7 @@ export default function App({
       (file.type || '').toLowerCase().startsWith('audio/');
 
     const [voices, detectedDuration] = await Promise.all([
-      getAllVoicesFromDevice().catch(() => [] as HistoryVoiceItem[]),
+      getAllVoicesFromDevice(userId ?? null).catch(() => [] as HistoryVoiceItem[]),
       measureLocalMediaDuration(file, isAudioInput),
     ]);
 
@@ -2393,7 +2399,7 @@ export default function App({
       setNeedsVideoReattach(false);
       setErrorMessage(null);
       if (activeProjectIdRef.current) {
-        invalidateRecentProjectVideoCache(activeProjectIdRef.current);
+        invalidateRecentProjectVideoCache(activeProjectIdRef.current, userId ?? null);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Could not re-attach video. Please try again.');
@@ -2694,7 +2700,7 @@ export default function App({
                 setVideoUrl(getApiUrl(prepData.previewUrl || `/api/video?id=video_${prepData.videoId}`));
               }
               if (activeProjectIdRef.current) {
-                invalidateRecentProjectVideoCache(activeProjectIdRef.current);
+                invalidateRecentProjectVideoCache(activeProjectIdRef.current, userId ?? null);
               }
               renderRes = await submitRenderPayload(activeVideoId);
             } else if (prepData.errorCode) {
@@ -3024,6 +3030,7 @@ export default function App({
 
   const handleReset = () => {
     activeProjectIdRef.current = null;
+    latestSnapshotRef.current = null;
     setNeedsVideoReattach(false);
     if (videoUrl && videoUrl.startsWith('blob:')) {
       URL.revokeObjectURL(videoUrl);
@@ -3072,6 +3079,15 @@ export default function App({
     setErrorMessage(null);
     setStep('upload');
   };
+
+  useEffect(() => {
+    const prevUid = prevAuthUserIdRef.current;
+    const nextUid = userId || null;
+    prevAuthUserIdRef.current = nextUid;
+    if (prevUid && prevUid !== nextUid) {
+      handleReset();
+    }
+  }, [userId]);
 
   return (
     <div className="min-h-screen bg-[#080c14] text-slate-100 flex flex-col font-sans selection:bg-[#00f5d4]/30 selection:text-[#00f5d4]">
@@ -3305,7 +3321,7 @@ export default function App({
               const payload = pendingDeviceSaveRef.current;
               if (!payload || historySavedForUrlRef.current === readyVideo.previewUrl) return;
               historySavedForUrlRef.current = readyVideo.previewUrl;
-              void saveVideoToDevice({ ...payload, videoBlob: blob });
+              void saveVideoToDevice({ ...payload, videoBlob: blob }, userId ?? null);
             }}
             onReset={handleReset}
           />

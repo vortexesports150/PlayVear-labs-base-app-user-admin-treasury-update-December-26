@@ -280,10 +280,25 @@ export default function CharacterReplaceScreen({
     setIsCharacterAttached(false);
   };
 
-  // Fetch Fal Config
+  // Hydrate user-scoped character slots and custom video gallery on mount or account switch
   useEffect(() => {
+    let isCancelled = false;
+    const savedLocalSlots = loadSavedCustomSlots();
+    if (savedLocalSlots && savedLocalSlots.some((s) => Boolean(s.url))) {
+      setCustomSlots(savedLocalSlots);
+      setCharacterSlots(savedLocalSlots);
+    } else {
+      setCustomSlots(null);
+      setCharacterSlots(SAMPLE_CHARACTER_SLOTS);
+    }
+    setVideoList([]);
+    setSelectedVideo(null);
+    setCurrentJob(null);
+    setIsGenerating(false);
+
     // Check IndexedDB if localStorage was partitioned or unpopulated
     loadSlotsFromIDB().then((idbSlots) => {
+      if (isCancelled) return;
       if (idbSlots && idbSlots.some((s) => Boolean(s.url))) {
         setCharacterSlots((prev) => {
           if (prev.some((s) => isCrSlotCertified(s))) return prev;
@@ -294,6 +309,7 @@ export default function CharacterReplaceScreen({
     });
     // Check IndexedDB for saved custom video gallery list
     loadVideoGalleryFromIDB().then((res) => {
+      if (isCancelled) return;
       if (res && res.videos.length > 0) {
         setVideoList(res.videos);
         const sel = res.videos.find((v) => v.id === res.selectedId) || res.videos[0];
@@ -301,6 +317,7 @@ export default function CharacterReplaceScreen({
       } else {
         // Fallback check single video
         loadVideoFromIDB().then((savedVid) => {
+          if (isCancelled) return;
           if (savedVid) {
             setVideoList([savedVid]);
             setSelectedVideo(savedVid);
@@ -308,7 +325,11 @@ export default function CharacterReplaceScreen({
         });
       }
     });
-  }, []);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [googleUser?.uid]);
 
   // Resume monitoring any pending Fal.ai job if user returned from another tab or reloaded
   useEffect(() => {
@@ -448,14 +469,17 @@ export default function CharacterReplaceScreen({
 
                 if (updated.resultVideoUrl) {
                   const usedPrompt = activeHold?.prompt || persisted?.prompt || prompt;
-                  saveVideoToDevice({
-                    videoUrl: updated.resultVideoUrl,
-                    title: usedPrompt ? `Character Replace: ${usedPrompt.substring(0, 30)}` : 'Character Replace Video',
-                    duration,
-                    resolution: (effRes === '1080p' ? '1080p' : '720p') as '720p' | '1080p',
-                    model: 'Kling 4.0 Character Replace',
-                    prompt: usedPrompt || 'Character replacement video',
-                  })
+                  saveVideoToDevice(
+                    {
+                      videoUrl: updated.resultVideoUrl,
+                      title: usedPrompt ? `Character Replace: ${usedPrompt.substring(0, 30)}` : 'Character Replace Video',
+                      duration,
+                      resolution: (effRes === '1080p' ? '1080p' : '720p') as '720p' | '1080p',
+                      model: 'Kling 4.0 Character Replace',
+                      prompt: usedPrompt || 'Character replacement video',
+                    },
+                    uid || googleUser?.uid || null
+                  )
                     .then(() => {
                       window.dispatchEvent(new CustomEvent('video-saved-to-history'));
                     })
