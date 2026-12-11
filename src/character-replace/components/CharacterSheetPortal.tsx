@@ -53,12 +53,21 @@ export const CharacterSheetPortal: React.FC<CharacterSheetPortalProps> = ({
     setIsPreviewOpen(true);
   };
 
-  // Sync slots to images array
+  const onImagesChangeRef = useRef(onImagesChange);
+  onImagesChangeRef.current = onImagesChange;
+  const onCompositeReadyRef = useRef(onCompositeReady);
+  onCompositeReadyRef.current = onCompositeReady;
+  const lastSyncedUrlsSigRef = useRef<string | null>(null);
+
+  // Sync slots to images array only when URL list actually changes
   useEffect(() => {
     const validUrls = slots.map((s) => s.url).filter((u): u is string => Boolean(u));
-    onImagesChange(validUrls);
-    if (onCompositeReady && validUrls[0]) {
-      onCompositeReady(validUrls[0]);
+    const sig = validUrls.join('|');
+    if (sig === lastSyncedUrlsSigRef.current) return;
+    lastSyncedUrlsSigRef.current = sig;
+    onImagesChangeRef.current(validUrls);
+    if (onCompositeReadyRef.current && validUrls[0]) {
+      onCompositeReadyRef.current(validUrls[0]);
     }
   }, [slots]);
 

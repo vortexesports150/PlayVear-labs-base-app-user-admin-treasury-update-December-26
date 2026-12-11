@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WordItem,
   SubtitleStyle,
   BengaliFontKey,
   NotePaperColor,
   ImageOverlayItem,
+  OverlayPosition,
+  OverlaySize,
   AiCaptionFormat,
   AiCaptionPopMode,
   EcommerceCardTheme,
@@ -83,6 +85,7 @@ import {
   ZoomIn,
   Box,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 import {
   compressImageToWebP,
@@ -100,6 +103,7 @@ import {
 } from '../utils/overlayHelper';
 import { compressCustomSlotPng } from '../utils/slotImageOptimizer';
 import { toUserError } from '../../utils/userError';
+import { useBackButton } from '../../utils/backHandler';
 
 import { VideoMetadata } from '../utils/videoAspectDetector';
 import {
@@ -121,7 +125,11 @@ import { PodcastPreview } from './PodcastPreview';
 import { GreenScreenPreview } from './GreenScreenPreview';
 import { MotionExplainerPreview } from './MotionExplainerPreview';
 import { DualScriptText } from './DualScriptText';
-import { PreviewOverlayLayer } from './PreviewOverlayLayer';
+import { PreviewOverlayLayer, OverlayTransformPatch } from './PreviewOverlayLayer';
+
+const EMPTY_OVERLAYS: ImageOverlayItem[] = [];
+const EMPTY_BG_CLIPS: ImageOverlayItem[] = [];
+const EMPTY_EXPLAINER_PROGRESS = { done: 0, total: 0, activeKeys: [] as string[] };
 
 function darkenHeadlineHex3d(hex: string, factor: number): string {
   const clean = (hex || '#ffffff').replace('#', '').trim();
@@ -135,6 +143,7 @@ function darkenHeadlineHex3d(hex: string, factor: number): string {
 interface StyleStepProps {
   words: WordItem[];
   overlays?: ImageOverlayItem[];
+  onUpdateOverlays?: (updatedOverlays: ImageOverlayItem[]) => void;
   greenScreenBgClips?: ImageOverlayItem[];
   onUpdateGreenScreenBgClips?: (updatedClips: ImageOverlayItem[]) => void;
   videoFileSizeBytes?: number;
@@ -185,8 +194,9 @@ interface StyleStepProps {
 
 export const StyleStep: React.FC<StyleStepProps> = ({
   words,
-  overlays = [],
-  greenScreenBgClips = [],
+  overlays = EMPTY_OVERLAYS,
+  onUpdateOverlays,
+  greenScreenBgClips = EMPTY_BG_CLIPS,
   onUpdateGreenScreenBgClips,
   videoFileSizeBytes = 0,
   overlayRate = 0,
@@ -214,7 +224,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   onRequestExplainerPlan,
   explainerAssetRate = 1.0,
   explainerAssetGenerating = false,
-  explainerAssetProgress = { done: 0, total: 0, activeKeys: [] },
+  explainerAssetProgress = EMPTY_EXPLAINER_PROGRESS,
   explainerAssetError = null,
   onGenerateExplainerAssets,
   currentStyle,
@@ -234,11 +244,19 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   const canUse1Month = accessPassTierRank >= 1;
   const canUse3Months = accessPassTierRank >= 2;
   const canUse6MonthsVip = accessPassTierRank >= 3;
-  const [isPlayingPreview, setIsPlayingPreview] = useState(true);
-  const [activeWordIndex, setActiveWordIndex] = useState(0);
+  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
+  const pausePreview = useCallback(() => {
+    setIsPlayingPreview((prev) => (prev ? false : prev));
+  }, []);
   const [previewTime, setPreviewTime] = useState(0);
   const [mainVideoThumbUrl, setMainVideoThumbUrl] = useState<string | null>(null);
   const [overlayThumbMap, setOverlayThumbMap] = useState<Record<string, string>>({});
+  const overlayThumbMapRef = useRef(overlayThumbMap);
+  overlayThumbMapRef.current = overlayThumbMap;
+  const replacingBgTargetIdRef = useRef<string | null>(null);
+  const replacingOvTargetIdRef = useRef<string | null>(null);
+  const [replacingBgId, setReplacingBgId] = useState<string | null>(null);
+  const [replacingOvId, setReplacingOvId] = useState<string | null>(null);
   const [iconPickerTarget, setIconPickerTarget] = useState<{
     sceneIdx: number;
     slotIdx: number;
@@ -317,20 +335,6 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   const areForegroundOverlaysBypassed =
     currentStyle.animationMode === 'motion_explainer' && !Boolean(currentStyle.noCaptions);
 
-  const overlayImageCount = useMemo(
-    () =>
-      areForegroundOverlaysBypassed
-        ? 0
-        : overlays.filter((ov) => ov.mediaType !== 'video').length,
-    [overlays, areForegroundOverlaysBypassed]
-  );
-  const overlayVideoCount = useMemo(
-    () =>
-      areForegroundOverlaysBypassed
-        ? 0
-        : overlays.filter((ov) => ov.mediaType === 'video').length,
-    [overlays, areForegroundOverlaysBypassed]
-  );
   const bgImageCount = useMemo(
     () => greenScreenBgClips.filter((bg) => bg.mediaType !== 'video').length,
     [greenScreenBgClips]
@@ -339,8 +343,6 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     () => greenScreenBgClips.filter((bg) => bg.mediaType === 'video').length,
     [greenScreenBgClips]
   );
-  const totalCombinedImages = overlayImageCount + bgImageCount;
-  const totalCombinedVideos = overlayVideoCount + bgVideoCount;
   const totalMediaBytes = useMemo(
     () =>
       (areForegroundOverlaysBypassed
@@ -351,9 +353,10 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   );
   const usedCombinedBytes = Math.max(0, videoFileSizeBytes) + totalMediaBytes;
   const isBgStorageFull = usedCombinedBytes >= MAX_COMBINED_STORAGE_BYTES;
-  const isMaxCombinedImagesReached = totalCombinedImages >= MAX_OVERLAY_IMAGES;
-  const isMaxCombinedVideosReached = totalCombinedVideos >= MAX_OVERLAY_VIDEOS;
+  const isMaxBgImagesReached = bgImageCount >= MAX_OVERLAY_IMAGES;
+  const isMaxBgVideosReached = bgVideoCount >= MAX_OVERLAY_VIDEOS;
 
+  // Shared cross-lock: any word booked by BG Image, BG Video, Overlay Image, or Overlay Video is locked here
   const lockedBgWordOwnerMap = useMemo(() => {
     const map = new Map<string, ImageOverlayItem>();
     for (const bg of greenScreenBgClips) {
@@ -362,8 +365,25 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         map.set(wid, bg);
       }
     }
+    for (const ov of overlays) {
+      for (const wid of ov.wordIds) {
+        if (!map.has(wid)) {
+          map.set(wid, ov);
+        }
+      }
+    }
     return map;
-  }, [greenScreenBgClips, draftBgClip]);
+  }, [greenScreenBgClips, draftBgClip, overlays]);
+
+  const overlayWordOwnerMap = useMemo(() => {
+    const map = new Map<string, ImageOverlayItem>();
+    for (const ov of overlays) {
+      for (const wid of ov.wordIds) {
+        map.set(wid, ov);
+      }
+    }
+    return map;
+  }, [overlays]);
 
   const bgWordIndexMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -391,13 +411,14 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   }, [draftBgClip, bgWordIndexMap]);
 
   const handleAddBgImageClick = () => {
+    replacingBgTargetIdRef.current = null;
     if (draftBgClip) {
       showBgBanner('Finish or cancel the active background selection first.', 'warning');
       return;
     }
-    if (isMaxCombinedImagesReached) {
+    if (isMaxBgImagesReached) {
       showBgBanner(
-        `Maximum limit reached: Up to ${MAX_OVERLAY_IMAGES} combined images (overlays + green screen backgrounds) allowed.`,
+        `Maximum limit reached: Up to ${MAX_OVERLAY_IMAGES} background images allowed.`,
         'warning'
       );
       return;
@@ -410,13 +431,14 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   };
 
   const handleAddBgVideoClick = () => {
+    replacingBgTargetIdRef.current = null;
     if (draftBgClip) {
       showBgBanner('Finish or cancel the active background selection first.', 'warning');
       return;
     }
-    if (isMaxCombinedVideosReached) {
+    if (isMaxBgVideosReached) {
       showBgBanner(
-        `Maximum limit reached: Up to ${MAX_OVERLAY_VIDEOS} combined video clips (overlays + green screen backgrounds) allowed.`,
+        `Maximum limit reached: Up to ${MAX_OVERLAY_VIDEOS} background video clips allowed.`,
         'warning'
       );
       return;
@@ -428,35 +450,89 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     bgVideoInputRef.current?.click();
   };
 
+  const handleReplaceBgClipClick = (bg: ImageOverlayItem) => {
+    if (isCompressingBgImage || isUploadingBgVideo || replacingBgId) return;
+    replacingBgTargetIdRef.current = bg.id;
+    if (bg.mediaType === 'video') {
+      bgVideoInputRef.current?.click();
+    } else {
+      bgImageInputRef.current?.click();
+    }
+  };
+
   const handleBgImageFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
+    const replaceId = replacingBgTargetIdRef.current;
+    replacingBgTargetIdRef.current = null;
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
       showBgBanner('Please select a valid image file from your gallery.', 'warning');
       return;
     }
-    if (isMaxCombinedImagesReached) {
+    if (!replaceId && isMaxBgImagesReached) {
       showBgBanner(
-        `Maximum limit reached: Up to ${MAX_OVERLAY_IMAGES} combined images allowed.`,
+        `Maximum limit reached: Up to ${MAX_OVERLAY_IMAGES} background images allowed.`,
         'warning'
       );
       return;
     }
 
     setIsCompressingBgImage(true);
+    if (replaceId) setReplacingBgId(replaceId);
     try {
       const compressed = await compressImageToWebP(file);
-      if (greenScreenBgClips.some((bg) => bg.fileHash === compressed.fileHash)) {
+      if (
+        greenScreenBgClips.some(
+          (bg) => bg.id !== replaceId && bg.fileHash === compressed.fileHash
+        )
+      ) {
         showBgBanner('This background image has already been imported. Each file can only be used once.', 'warning');
         return;
       }
-      if (usedCombinedBytes + compressed.sizeBytes > MAX_COMBINED_STORAGE_BYTES) {
+      const existingBg = replaceId
+        ? greenScreenBgClips.find((bg) => bg.id === replaceId)
+        : undefined;
+      const netBytes =
+        usedCombinedBytes - (existingBg?.sizeBytes || 0) + compressed.sizeBytes;
+      if (netBytes > MAX_COMBINED_STORAGE_BYTES) {
         showBgBanner(
           `File size limit exceeded: Adding this image (${formatBytesCompact(compressed.sizeBytes)}) exceeds the 200.0 MB combined limit.`,
           'warning'
         );
+        return;
+      }
+
+      if (replaceId && existingBg) {
+        const replacedItem: ImageOverlayItem = {
+          ...existingBg,
+          mediaType: 'image',
+          name: file.name.replace(/\.[^.]+$/, '') || existingBg.name,
+          dataUrl: compressed.dataUrl,
+          previewThumbUrl: compressed.previewThumbUrl,
+          fileHash: compressed.fileHash,
+          sizeBytes: compressed.sizeBytes,
+          width: compressed.width,
+          height: compressed.height,
+        };
+        if (compressed.previewThumbUrl) {
+          overlayThumbMapRef.current = {
+            ...overlayThumbMapRef.current,
+            [replaceId]: compressed.previewThumbUrl,
+          };
+          setOverlayThumbMap((prev) => ({
+            ...prev,
+            [replaceId]: compressed.previewThumbUrl,
+          }));
+        }
+        onUpdateGreenScreenBgClips?.(
+          greenScreenBgClips.map((bg) => (bg.id === replaceId ? replacedItem : bg))
+        );
+        if (draftBgClip?.id === replaceId) {
+          setDraftBgClip(replacedItem);
+        }
+        showBgBanner('Background image replaced!', 'info');
         return;
       }
 
@@ -493,21 +569,24 @@ export const StyleStep: React.FC<StyleStepProps> = ({
       );
     } finally {
       setIsCompressingBgImage(false);
+      setReplacingBgId(null);
     }
   };
 
   const handleBgVideoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
+    const replaceId = replacingBgTargetIdRef.current;
+    replacingBgTargetIdRef.current = null;
     if (!file) return;
 
     if (!file.type.startsWith('video/')) {
       showBgBanner('Please select a valid video clip from your gallery.', 'warning');
       return;
     }
-    if (isMaxCombinedVideosReached) {
+    if (!replaceId && isMaxBgVideosReached) {
       showBgBanner(
-        `Maximum limit reached: Up to ${MAX_OVERLAY_VIDEOS} combined video clips allowed.`,
+        `Maximum limit reached: Up to ${MAX_OVERLAY_VIDEOS} background video clips allowed.`,
         'warning'
       );
       return;
@@ -522,17 +601,69 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     }
 
     setIsUploadingBgVideo(true);
+    if (replaceId) setReplacingBgId(replaceId);
+    let localBlobUrl = '';
+    try {
+      localBlobUrl = URL.createObjectURL(file);
+    } catch {}
     try {
       const uploaded = await prepareAndUploadOverlayVideo(file);
-      if (greenScreenBgClips.some((bg) => bg.fileHash === uploaded.fileHash)) {
+      if (
+        greenScreenBgClips.some(
+          (bg) => bg.id !== replaceId && bg.fileHash === uploaded.fileHash
+        )
+      ) {
         showBgBanner('This background video clip has already been imported. Each clip can only be used once.', 'warning');
         return;
       }
-      if (usedCombinedBytes + uploaded.compressedSizeBytes > MAX_COMBINED_STORAGE_BYTES) {
+      const existingBg = replaceId
+        ? greenScreenBgClips.find((bg) => bg.id === replaceId)
+        : undefined;
+      const netBytes =
+        usedCombinedBytes - (existingBg?.sizeBytes || 0) + uploaded.compressedSizeBytes;
+      if (netBytes > MAX_COMBINED_STORAGE_BYTES) {
         showBgBanner(
           `File size limit exceeded: Adding this clip (${formatBytesCompact(uploaded.compressedSizeBytes)}) exceeds the 200.0 MB combined limit.`,
           'warning'
         );
+        return;
+      }
+
+      if (replaceId && existingBg) {
+        const nextVideoUrl =
+          localBlobUrl ||
+          (uploaded.overlayVideoId ? `/api/overlay-video/${uploaded.overlayVideoId}` : undefined);
+        const replacedItem: ImageOverlayItem = {
+          ...existingBg,
+          mediaType: 'video',
+          name: file.name.replace(/\.[^.]+$/, '') || existingBg.name,
+          dataUrl: uploaded.thumbnailDataUrl,
+          previewThumbUrl: uploaded.thumbnailDataUrl,
+          videoUrl: nextVideoUrl,
+          overlayVideoId: uploaded.overlayVideoId,
+          duration: uploaded.duration,
+          fileHash: uploaded.fileHash,
+          sizeBytes: uploaded.compressedSizeBytes,
+          width: uploaded.width,
+          height: uploaded.height,
+        };
+        if (uploaded.thumbnailDataUrl) {
+          overlayThumbMapRef.current = {
+            ...overlayThumbMapRef.current,
+            [replaceId]: uploaded.thumbnailDataUrl,
+          };
+          setOverlayThumbMap((prev) => ({
+            ...prev,
+            [replaceId]: uploaded.thumbnailDataUrl,
+          }));
+        }
+        onUpdateGreenScreenBgClips?.(
+          greenScreenBgClips.map((bg) => (bg.id === replaceId ? replacedItem : bg))
+        );
+        if (draftBgClip?.id === replaceId) {
+          setDraftBgClip(replacedItem);
+        }
+        showBgBanner('Background video clip replaced!', 'info');
         return;
       }
 
@@ -547,6 +678,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         name: file.name.replace(/\.[^.]+$/, '') || `BG Video ${bgVideoCount + 1}`,
         dataUrl: uploaded.thumbnailDataUrl,
         previewThumbUrl: uploaded.thumbnailDataUrl,
+        videoUrl: localBlobUrl || (uploaded.overlayVideoId ? `/api/overlay-video/${uploaded.overlayVideoId}` : undefined),
         overlayVideoId: uploaded.overlayVideoId,
         duration: uploaded.duration,
         fileHash: uploaded.fileHash,
@@ -571,6 +703,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
       );
     } finally {
       setIsUploadingBgVideo(false);
+      setReplacingBgId(null);
     }
   };
 
@@ -654,11 +787,605 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     showBgBanner('Background clip removed and assigned words are unlocked.', 'info');
   };
 
+  const handleToggleBgClipGreenScreen = (clipId: string) => {
+    const next = greenScreenBgClips.map((bg) =>
+      bg.id === clipId
+        ? {
+            ...bg,
+            removeGreenScreen: !bg.removeGreenScreen,
+            greenScreenSensitivity: bg.greenScreenSensitivity ?? 0.08,
+          }
+        : bg
+    );
+    onUpdateGreenScreenBgClips?.(next);
+    if (draftBgClip?.id === clipId) {
+      setDraftBgClip((prev) =>
+        prev
+          ? {
+              ...prev,
+              removeGreenScreen: !prev.removeGreenScreen,
+              greenScreenSensitivity: prev.greenScreenSensitivity ?? 0.08,
+            }
+          : prev
+      );
+    }
+  };
+
+  const handleBgClipGreenScreenSensitivityChange = (clipId: string, val: number) => {
+    const safeVal = Math.max(0.02, Math.min(0.42, Number(val.toFixed(2))));
+    const next = greenScreenBgClips.map((bg) =>
+      bg.id === clipId ? { ...bg, greenScreenSensitivity: safeVal } : bg
+    );
+    onUpdateGreenScreenBgClips?.(next);
+    if (draftBgClip?.id === clipId) {
+      setDraftBgClip((prev) => (prev ? { ...prev, greenScreenSensitivity: safeVal } : prev));
+    }
+  };
+
+  // Shifted from Edit Words -> Advanced Features: Image & Video Overlays (unchanged behavior)
+  const canUseImageOverlays = true;
+  const canUseVideoOverlays = true;
+  const [showAdvancedFeatures, setShowAdvancedFeatures] = useState<boolean>(
+    () => overlays.length > 0
+  );
+  const overlayFileInputRef = useRef<HTMLInputElement | null>(null);
+  const overlayVideoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isCompressingOverlay, setIsCompressingOverlay] = useState(false);
+  const [isUploadingVideoOverlay, setIsUploadingVideoOverlay] = useState(false);
+  const [draftOverlay, setDraftOverlay] = useState<ImageOverlayItem | null>(null);
+  const [isEditingExistingOverlay, setIsEditingExistingOverlay] = useState(false);
+  const [isOvAnimDropdownOpen, setIsOvAnimDropdownOpen] = useState(false);
+  const [ovStatusBanner, setOvStatusBanner] = useState<{
+    type: 'info' | 'warning';
+    text: string;
+  } | null>(null);
+
+  useBackButton(isOvAnimDropdownOpen, () => setIsOvAnimDropdownOpen(false), 30);
+  useBackButton(
+    Boolean(draftOverlay) || isCompressingOverlay || isUploadingVideoOverlay,
+    () => {
+      if (!isCompressingOverlay && !isUploadingVideoOverlay) {
+        setDraftOverlay(null);
+        setIsEditingExistingOverlay(false);
+      }
+    },
+    15
+  );
+
+  const showOvBanner = (text: string, type: 'info' | 'warning' = 'info') => {
+    setOvStatusBanner({ text, type });
+    setTimeout(() => {
+      setOvStatusBanner((cur) => (cur?.text === text ? null : cur));
+    }, 4500);
+  };
+
+  const isGreenScreenActive =
+    currentStyle.animationMode === 'green_screen' ||
+    (currentStyle.animationMode === 'motion_explainer' && Boolean(currentStyle.useGreenScreen));
+
+  const allOvBytes = useMemo(
+    () =>
+      overlays.reduce((acc, ov) => acc + (ov.sizeBytes || 0), 0) +
+      (isGreenScreenActive
+        ? greenScreenBgClips.reduce((acc, bg) => acc + (bg.sizeBytes || 0), 0)
+        : 0),
+    [overlays, greenScreenBgClips, isGreenScreenActive]
+  );
+  const allImageOverlayCount = useMemo(
+    () => overlays.filter((ov) => ov.mediaType !== 'video').length,
+    [overlays]
+  );
+  const allVideoOverlayCount = useMemo(
+    () => overlays.filter((ov) => ov.mediaType === 'video').length,
+    [overlays]
+  );
+  const totalOverlayCredits = useMemo(
+    () =>
+      Math.round(
+        (allImageOverlayCount * overlayRate + allVideoOverlayCount * videoOverlayRate) * 100
+      ) / 100,
+    [allImageOverlayCount, allVideoOverlayCount, overlayRate, videoOverlayRate]
+  );
+  const usedOvCombinedBytes = Math.max(0, videoFileSizeBytes) + allOvBytes;
+  const remainingOvBytes = Math.max(0, MAX_COMBINED_STORAGE_BYTES - usedOvCombinedBytes);
+  const ovStoragePercent = Math.min(
+    100,
+    Math.round((usedOvCombinedBytes / MAX_COMBINED_STORAGE_BYTES) * 100)
+  );
+  const isOvStorageFull = usedOvCombinedBytes >= MAX_COMBINED_STORAGE_BYTES;
+  const isOvMaxImagesReached = allImageOverlayCount >= MAX_OVERLAY_IMAGES;
+  const isOvMaxVideosReached = allVideoOverlayCount >= MAX_OVERLAY_VIDEOS;
+
+  // Shared cross-lock: any word booked by Overlay Image, Overlay Video, or (when Green Screen is active) BG Image/BG Video is locked here
+  const lockedOvWordOwnerMap = useMemo(() => {
+    const map = new Map<string, ImageOverlayItem>();
+    for (const ov of overlays) {
+      if (draftOverlay && ov.id === draftOverlay.id) continue;
+      for (const wid of ov.wordIds) {
+        map.set(wid, ov);
+      }
+    }
+    if (isGreenScreenActive) {
+      for (const bg of greenScreenBgClips) {
+        for (const wid of bg.wordIds) {
+          if (!map.has(wid)) {
+            map.set(wid, bg);
+          }
+        }
+      }
+      if (draftBgClip) {
+        for (const wid of draftBgClip.wordIds) {
+          if (!map.has(wid)) {
+            map.set(wid, draftBgClip);
+          }
+        }
+      }
+    }
+    return map;
+  }, [overlays, draftOverlay, greenScreenBgClips, draftBgClip, isGreenScreenActive]);
+
+  const bgClipWordOwnerMap = useMemo(() => {
+    const map = new Map<string, ImageOverlayItem>();
+    if (!isGreenScreenActive) return map;
+    for (const bg of greenScreenBgClips) {
+      for (const wid of bg.wordIds) {
+        map.set(wid, bg);
+      }
+    }
+    return map;
+  }, [greenScreenBgClips, isGreenScreenActive]);
+
+  const draftOvSelectionBounds = useMemo(() => {
+    if (!draftOverlay || draftOverlay.wordIds.length === 0) {
+      return { minIdx: -1, maxIdx: -1, selectedSet: new Set<string>() };
+    }
+    const indices = draftOverlay.wordIds
+      .map((id) => bgWordIndexMap.get(id))
+      .filter((idx): idx is number => typeof idx === 'number')
+      .sort((a, b) => a - b);
+
+    if (indices.length === 0) {
+      return { minIdx: -1, maxIdx: -1, selectedSet: new Set<string>() };
+    }
+    return {
+      minIdx: indices[0],
+      maxIdx: indices[indices.length - 1],
+      selectedSet: new Set(draftOverlay.wordIds),
+    };
+  }, [draftOverlay, bgWordIndexMap]);
+
+  const handleAddOverlayClick = () => {
+    replacingOvTargetIdRef.current = null;
+    if (!canUseImageOverlays) {
+      showOvBanner('Image Overlays unlock with the 1 Month Access Pass or higher.', 'warning');
+      onOpenAccessPass?.();
+      return;
+    }
+    if (draftOverlay) {
+      showOvBanner('Finish or cancel the current overlay before adding another item.', 'warning');
+      return;
+    }
+    if (isOvMaxImagesReached) {
+      showOvBanner(`Maximum limit reached: You can add up to ${MAX_OVERLAY_IMAGES} image overlays per video.`, 'warning');
+      return;
+    }
+    if (isOvStorageFull) {
+      showOvBanner('File size limit exceeded: Combined storage already reached 200.0 MB.', 'warning');
+      return;
+    }
+    overlayFileInputRef.current?.click();
+  };
+
+  const handleAddVideoOverlayClick = () => {
+    replacingOvTargetIdRef.current = null;
+    if (!canUseVideoOverlays) {
+      showOvBanner('Video Overlays unlock with the 3 Months Access Pass or 6 Months VIP.', 'warning');
+      onOpenAccessPass?.();
+      return;
+    }
+    if (draftOverlay) {
+      showOvBanner('Finish or cancel the current overlay before adding another item.', 'warning');
+      return;
+    }
+    if (isOvMaxVideosReached) {
+      showOvBanner(`Maximum limit reached: You can upload up to ${MAX_OVERLAY_VIDEOS} video clips as overlays.`, 'warning');
+      return;
+    }
+    if (isOvStorageFull) {
+      showOvBanner('File size limit exceeded: Combined storage already reached 200.0 MB.', 'warning');
+      return;
+    }
+    overlayVideoFileInputRef.current?.click();
+  };
+
+  const handleReplaceOverlayClick = (ov: ImageOverlayItem) => {
+    if (isCompressingOverlay || isUploadingVideoOverlay || replacingOvId) return;
+    replacingOvTargetIdRef.current = ov.id;
+    if (ov.mediaType === 'video') {
+      overlayVideoFileInputRef.current?.click();
+    } else {
+      overlayFileInputRef.current?.click();
+    }
+  };
+
+  const handleOverlayFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const replaceId = replacingOvTargetIdRef.current;
+    replacingOvTargetIdRef.current = null;
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      showOvBanner('Please select a valid image file from your gallery.', 'warning');
+      return;
+    }
+
+    if (!replaceId && allImageOverlayCount >= MAX_OVERLAY_IMAGES) {
+      showOvBanner(`Maximum limit reached: You can add up to ${MAX_OVERLAY_IMAGES} image overlays per video.`, 'warning');
+      return;
+    }
+
+    setIsCompressingOverlay(true);
+    if (replaceId) setReplacingOvId(replaceId);
+    try {
+      const compressed = await compressImageToWebP(file);
+
+      if (
+        overlays.some(
+          (ov) =>
+            ov.id !== replaceId &&
+            (ov.fileHash === compressed.fileHash || ov.id === compressed.fileHash)
+        )
+      ) {
+        showOvBanner('This image has already been added. Each image must be unique.', 'warning');
+        return;
+      }
+
+      const existingOv = replaceId
+        ? overlays.find((ov) => ov.id === replaceId)
+        : undefined;
+      const projectedTotal =
+        usedOvCombinedBytes - (existingOv?.sizeBytes || 0) + compressed.sizeBytes;
+      if (projectedTotal > MAX_COMBINED_STORAGE_BYTES) {
+        showOvBanner(
+          `File size limit exceeded: Adding this image (${formatBytesCompact(compressed.sizeBytes)}) exceeds the 200.0 MB combined limit.`,
+          'warning'
+        );
+        return;
+      }
+
+      if (replaceId && existingOv) {
+        const replacedItem: ImageOverlayItem = {
+          ...existingOv,
+          mediaType: 'image',
+          name: file.name.replace(/\.[^.]+$/, '') || existingOv.name,
+          dataUrl: compressed.dataUrl,
+          previewThumbUrl: compressed.previewThumbUrl,
+          fileHash: compressed.fileHash,
+          sizeBytes: compressed.sizeBytes,
+          width: compressed.width,
+          height: compressed.height,
+        };
+        if (compressed.previewThumbUrl) {
+          overlayThumbMapRef.current = {
+            ...overlayThumbMapRef.current,
+            [replaceId]: compressed.previewThumbUrl,
+          };
+          setOverlayThumbMap((prev) => ({
+            ...prev,
+            [replaceId]: compressed.previewThumbUrl,
+          }));
+        }
+        onUpdateOverlays?.(
+          overlays.map((ov) => (ov.id === replaceId ? replacedItem : ov))
+        );
+        if (draftOverlay?.id === replaceId) {
+          setDraftOverlay(replacedItem);
+        }
+        showOvBanner('Overlay image replaced!', 'info');
+        return;
+      }
+
+      const usedColors = new Set(overlays.map((o) => o.color));
+      const badgeColor =
+        OVERLAY_BADGE_COLORS.find((c) => !usedColors.has(c)) ||
+        OVERLAY_BADGE_COLORS[overlays.length % OVERLAY_BADGE_COLORS.length];
+
+      const newDraft: ImageOverlayItem = {
+        id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        mediaType: 'image',
+        name: file.name.replace(/\.[^.]+$/, '') || `Image ${allImageOverlayCount + 1}`,
+        dataUrl: compressed.dataUrl,
+        previewThumbUrl: compressed.previewThumbUrl,
+        fileHash: compressed.fileHash,
+        sizeBytes: compressed.sizeBytes,
+        width: compressed.width,
+        height: compressed.height,
+        wordIds: [],
+        size: 'fullscreen',
+        position: 'center',
+        animation: 'none',
+        color: badgeColor,
+      };
+
+      setIsEditingExistingOverlay(false);
+      setIsOvAnimDropdownOpen(false);
+      setDraftOverlay(newDraft);
+    } catch (err: any) {
+      console.error('Image overlay processing error:', err);
+      showOvBanner(
+        toUserError(err?.message, [/size limit/i, /combined limit/i]),
+        'warning'
+      );
+    } finally {
+      setIsCompressingOverlay(false);
+      setReplacingOvId(null);
+    }
+  };
+
+  const handleVideoOverlayFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const replaceId = replacingOvTargetIdRef.current;
+    replacingOvTargetIdRef.current = null;
+    if (!file) return;
+
+    if (!file.type.startsWith('video/')) {
+      showOvBanner('Please select a valid video clip from your gallery.', 'warning');
+      return;
+    }
+
+    if (!replaceId && allVideoOverlayCount >= MAX_OVERLAY_VIDEOS) {
+      showOvBanner(`Maximum limit reached: You can upload up to ${MAX_OVERLAY_VIDEOS} video clips as overlays.`, 'warning');
+      return;
+    }
+
+    if (file.size > MAX_VIDEO_OVERLAY_BYTES) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
+      showOvBanner(
+        `File size limit exceeded: Video clip must be 4.0 MB or smaller (selected: ${sizeMB} MB).`,
+        'warning'
+      );
+      return;
+    }
+
+    setIsUploadingVideoOverlay(true);
+    if (replaceId) setReplacingOvId(replaceId);
+    try {
+      const uploaded = await prepareAndUploadOverlayVideo(file);
+
+      if (overlays.some((ov) => ov.id !== replaceId && ov.fileHash === uploaded.fileHash)) {
+        showOvBanner('This video clip has already been imported. Each clip can only be used once.', 'warning');
+        return;
+      }
+
+      const existingOv = replaceId
+        ? overlays.find((ov) => ov.id === replaceId)
+        : undefined;
+      const projectedTotal =
+        usedOvCombinedBytes - (existingOv?.sizeBytes || 0) + uploaded.compressedSizeBytes;
+      if (projectedTotal > MAX_COMBINED_STORAGE_BYTES) {
+        showOvBanner(
+          `File size limit exceeded: Adding this clip (${formatBytesCompact(uploaded.compressedSizeBytes)}) exceeds the 200.0 MB combined limit.`,
+          'warning'
+        );
+        return;
+      }
+
+      if (replaceId && existingOv) {
+        const replacedItem: ImageOverlayItem = {
+          ...existingOv,
+          mediaType: 'video',
+          name: file.name.replace(/\.[^.]+$/, '') || existingOv.name,
+          dataUrl: uploaded.thumbnailDataUrl,
+          previewThumbUrl: uploaded.thumbnailDataUrl,
+          overlayVideoId: uploaded.overlayVideoId,
+          duration: uploaded.duration,
+          fileHash: uploaded.fileHash,
+          sizeBytes: uploaded.compressedSizeBytes,
+          width: uploaded.width,
+          height: uploaded.height,
+        };
+        if (uploaded.thumbnailDataUrl) {
+          overlayThumbMapRef.current = {
+            ...overlayThumbMapRef.current,
+            [replaceId]: uploaded.thumbnailDataUrl,
+          };
+          setOverlayThumbMap((prev) => ({
+            ...prev,
+            [replaceId]: uploaded.thumbnailDataUrl,
+          }));
+        }
+        onUpdateOverlays?.(
+          overlays.map((ov) => (ov.id === replaceId ? replacedItem : ov))
+        );
+        if (draftOverlay?.id === replaceId) {
+          setDraftOverlay(replacedItem);
+        }
+        showOvBanner('Video overlay replaced!', 'info');
+        return;
+      }
+
+      const usedColors = new Set(overlays.map((o) => o.color));
+      const badgeColor =
+        OVERLAY_BADGE_COLORS.find((c) => !usedColors.has(c)) ||
+        OVERLAY_BADGE_COLORS[overlays.length % OVERLAY_BADGE_COLORS.length];
+
+      const newDraft: ImageOverlayItem = {
+        id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        mediaType: 'video',
+        name: file.name.replace(/\.[^.]+$/, '') || `Video Clip ${allVideoOverlayCount + 1}`,
+        dataUrl: uploaded.thumbnailDataUrl,
+        previewThumbUrl: uploaded.thumbnailDataUrl,
+        overlayVideoId: uploaded.overlayVideoId,
+        duration: uploaded.duration,
+        fileHash: uploaded.fileHash,
+        sizeBytes: uploaded.compressedSizeBytes,
+        width: uploaded.width,
+        height: uploaded.height,
+        wordIds: [],
+        size: 'fullscreen',
+        position: 'center',
+        animation: 'none',
+        color: badgeColor,
+      };
+
+      setIsEditingExistingOverlay(false);
+      setIsOvAnimDropdownOpen(false);
+      setDraftOverlay(newDraft);
+    } catch (err: any) {
+      console.error('Video overlay processing error:', err);
+      showOvBanner(
+        toUserError(err?.message, [/size limit/i, /duration limit/i, /combined limit/i, /4\.0 mb/i, /3 seconds/i]),
+        'warning'
+      );
+    } finally {
+      setIsUploadingVideoOverlay(false);
+      setReplacingOvId(null);
+    }
+  };
+
+  const handleToggleWordForOvDraft = (word: WordItem, idx: number) => {
+    if (!draftOverlay) return;
+    if (lockedOvWordOwnerMap.has(word.id)) {
+      return;
+    }
+
+    const { minIdx, maxIdx, selectedSet } = draftOvSelectionBounds;
+
+    if (selectedSet.size === 0) {
+      setDraftOverlay({
+        ...draftOverlay,
+        wordIds: [word.id],
+      });
+      return;
+    }
+
+    if (selectedSet.has(word.id)) {
+      if (idx === minIdx || idx === maxIdx) {
+        const nextIds = draftOverlay.wordIds.filter((id) => id !== word.id);
+        setDraftOverlay({
+          ...draftOverlay,
+          wordIds: nextIds,
+        });
+      } else {
+        showOvBanner('Uncheck from the first or last selected word to keep the overlay continuous.', 'warning');
+      }
+      return;
+    }
+
+    if (idx === minIdx - 1 || idx === maxIdx + 1) {
+      const nextSet = new Set(draftOverlay.wordIds);
+      nextSet.add(word.id);
+      const selectedList = words.filter((w) => nextSet.has(w.id));
+
+      setDraftOverlay({
+        ...draftOverlay,
+        wordIds: selectedList.map((w) => w.id),
+      });
+    }
+  };
+
+  const handleSaveDraftOverlay = () => {
+    if (!draftOverlay || !onUpdateOverlays) return;
+    if (draftOverlay.wordIds.length === 0) {
+      showOvBanner('Please check at least one word for this overlay.', 'warning');
+      return;
+    }
+
+    const wasVideo = draftOverlay.mediaType === 'video';
+    if (isEditingExistingOverlay) {
+      onUpdateOverlays(
+        overlays.map((ov) => (ov.id === draftOverlay.id ? draftOverlay : ov))
+      );
+    } else {
+      onUpdateOverlays([...overlays, draftOverlay]);
+    }
+    setDraftOverlay(null);
+    setIsEditingExistingOverlay(false);
+    setIsOvAnimDropdownOpen(false);
+    showOvBanner(
+      wasVideo
+        ? 'Video overlay saved! You can add more overlays or generate your video.'
+        : 'Image overlay saved! You can add another image or generate your video.',
+      'info'
+    );
+  };
+
+  const handleCancelDraftOverlay = () => {
+    setDraftOverlay(null);
+    setIsEditingExistingOverlay(false);
+    setIsOvAnimDropdownOpen(false);
+  };
+
+  const handleEditOverlay = (ov: ImageOverlayItem) => {
+    if (draftOverlay) {
+      showOvBanner('Finish or cancel the active overlay selection first.', 'warning');
+      return;
+    }
+    setIsEditingExistingOverlay(true);
+    setIsOvAnimDropdownOpen(false);
+    setDraftOverlay({ ...ov });
+  };
+
+  const handleDeleteOverlay = (overlayId: string) => {
+    if (draftOverlay?.id === overlayId) {
+      setDraftOverlay(null);
+      setIsEditingExistingOverlay(false);
+    }
+    onUpdateOverlays?.(overlays.filter((ov) => ov.id !== overlayId));
+    showOvBanner('Overlay removed and assigned words are now unlocked.', 'info');
+  };
+
+  const handleToggleOverlayGreenScreen = (overlayId: string) => {
+    const next = overlays.map((ov) =>
+      ov.id === overlayId
+        ? {
+            ...ov,
+            removeGreenScreen: !ov.removeGreenScreen,
+            greenScreenSensitivity: ov.greenScreenSensitivity ?? 0.08,
+          }
+        : ov
+    );
+    onUpdateOverlays?.(next);
+    if (draftOverlay?.id === overlayId) {
+      setDraftOverlay((prev) =>
+        prev
+          ? {
+              ...prev,
+              removeGreenScreen: !prev.removeGreenScreen,
+              greenScreenSensitivity: prev.greenScreenSensitivity ?? 0.08,
+            }
+          : prev
+      );
+    }
+  };
+
+  const handleOverlayGreenScreenSensitivityChange = (overlayId: string, val: number) => {
+    const safeVal = Math.max(0.02, Math.min(0.42, Number(val.toFixed(2))));
+    const next = overlays.map((ov) =>
+      ov.id === overlayId ? { ...ov, greenScreenSensitivity: safeVal } : ov
+    );
+    onUpdateOverlays?.(next);
+    if (draftOverlay?.id === overlayId) {
+      setDraftOverlay((prev) => (prev ? { ...prev, greenScreenSensitivity: safeVal } : prev));
+    }
+  };
+
   // Keep a live ref so sequential drag/resize updates don't clobber each other within one render tick
   const latestStyleRef = useRef<SubtitleStyle>(currentStyle);
   latestStyleRef.current = currentStyle;
   const applyStylePatch = (patch: Partial<SubtitleStyle>) => {
-    const next = { ...latestStyleRef.current, ...patch };
+    const cur = latestStyleRef.current;
+    let changed = false;
+    for (const key of Object.keys(patch) as Array<keyof SubtitleStyle>) {
+      if (cur[key] !== patch[key]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    const next = { ...cur, ...patch };
     latestStyleRef.current = next;
     onStyleChange(next);
   };
@@ -1013,12 +1740,19 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     [allExplainerSlotsMeta]
   );
 
+  const explainerSlotKeysSig = useMemo(
+    () => allExplainerSlotsMeta.map((m) => m.key).join('|'),
+    [allExplainerSlotsMeta]
+  );
+
   useEffect(() => {
-    const validKeys = new Set(allExplainerSlotsMeta.map((m) => m.key));
+    const validKeys = new Set(explainerSlotKeysSig ? explainerSlotKeysSig.split('|') : []);
     setSelectedAutoGenKeys((prev) => {
+      const prevKeys = Object.keys(prev);
+      if (prevKeys.length === 0) return prev;
       const next: Record<string, boolean> = {};
       let changed = false;
-      for (const k of Object.keys(prev)) {
+      for (const k of prevKeys) {
         if (prev[k] && validKeys.has(k)) {
           next[k] = true;
         } else {
@@ -1027,7 +1761,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
       }
       return changed ? next : prev;
     });
-  }, [allExplainerSlotsMeta]);
+  }, [explainerSlotKeysSig]);
 
   const missingExplainerSlotKeys = useMemo(
     () => allExplainerSlotsMeta.filter((m) => !m.hasCustom).map((m) => m.key),
@@ -1115,12 +1849,12 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   useEffect(() => {
     let cancelled = false;
     if (!videoUrl || currentStyle.isAudioSource) {
-      setMainVideoThumbUrl(null);
+      setMainVideoThumbUrl((prev) => (prev === null ? prev : null));
       return;
     }
     extractTinyVideoThumbnail(videoUrl).then((thumb) => {
       if (!cancelled) {
-        setMainVideoThumbUrl(thumb);
+        setMainVideoThumbUrl((prev) => (prev === thumb ? prev : thumb));
       }
     });
     return () => {
@@ -1128,23 +1862,58 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     };
   }, [videoUrl, currentStyle.isAudioSource]);
 
-  // Ensure every active overlay has a ~3-4 KB static thumbnail cached for Live Preview
+  const latestOverlaysRef = useRef<ImageOverlayItem[]>(overlays);
+  latestOverlaysRef.current = overlays;
+  const latestBgClipsRef = useRef<ImageOverlayItem[]>(greenScreenBgClips);
+  latestBgClipsRef.current = greenScreenBgClips;
+  const latestDraftOverlayRef = useRef<ImageOverlayItem | null>(draftOverlay);
+  latestDraftOverlayRef.current = draftOverlay;
+  const latestDraftBgClipRef = useRef<ImageOverlayItem | null>(draftBgClip);
+  latestDraftBgClipRef.current = draftBgClip;
+
+  // Primitive signature so pure move/resize updates never re-trigger thumbnail generation
+  const mediaThumbSig = useMemo(() => {
+    const parts: string[] = [];
+    for (const ov of overlays) {
+      parts.push(`o:${ov.id}:${ov.fileHash || ov.sizeBytes || 0}:${ov.previewThumbUrl ? 1 : 0}`);
+    }
+    for (const bg of greenScreenBgClips) {
+      parts.push(`b:${bg.id}:${bg.fileHash || bg.sizeBytes || 0}:${bg.previewThumbUrl ? 1 : 0}`);
+    }
+    if (draftOverlay) {
+      parts.push(`do:${draftOverlay.id}:${draftOverlay.fileHash || draftOverlay.sizeBytes || 0}`);
+    }
+    if (draftBgClip) {
+      parts.push(`db:${draftBgClip.id}:${draftBgClip.fileHash || draftBgClip.sizeBytes || 0}`);
+    }
+    return parts.join('|');
+  }, [overlays, greenScreenBgClips, draftOverlay, draftBgClip]);
+
+  // Ensure every overlay & BG clip has a strictly ~5-6 KB static thumbnail for UI lists & Live Preview
+  // (full-resolution `dataUrl` is never rendered in list thumbnails and is only sent for video rendering)
   useEffect(() => {
-    if (activeOverlays.length === 0) return;
+    const allMediaItems: ImageOverlayItem[] = [
+      ...latestOverlaysRef.current,
+      ...latestBgClipsRef.current,
+      ...(latestDraftOverlayRef.current ? [latestDraftOverlayRef.current] : []),
+      ...(latestDraftBgClipRef.current ? [latestDraftBgClipRef.current] : []),
+    ];
+    if (allMediaItems.length === 0) return;
     let cancelled = false;
 
     const buildMissingThumbs = async () => {
       const updates: Record<string, string> = {};
-      for (const ov of activeOverlays) {
+      for (const ov of allMediaItems) {
         if (cancelled) return;
-        if (overlayThumbMap[ov.id]) continue;
-        if (ov.previewThumbUrl) {
+        if (overlayThumbMapRef.current[ov.id]) continue;
+        if (ov.previewThumbUrl && ov.previewThumbUrl.length <= 9200) {
           updates[ov.id] = ov.previewThumbUrl;
           continue;
         }
-        if (ov.dataUrl) {
+        const sourceForThumb = ov.previewThumbUrl || ov.dataUrl;
+        if (sourceForThumb) {
           const tiny = await generateTinyOverlayThumbnail(
-            ov.dataUrl,
+            sourceForThumb,
             `${ov.id}:${ov.fileHash || ov.sizeBytes}`
           );
           if (tiny) {
@@ -1153,7 +1922,17 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         }
       }
       if (!cancelled && Object.keys(updates).length > 0) {
-        setOverlayThumbMap((prev) => ({ ...prev, ...updates }));
+        overlayThumbMapRef.current = { ...overlayThumbMapRef.current, ...updates };
+        setOverlayThumbMap((prev) => {
+          let changed = false;
+          for (const k of Object.keys(updates)) {
+            if (prev[k] !== updates[k]) {
+              changed = true;
+              break;
+            }
+          }
+          return changed ? { ...prev, ...updates } : prev;
+        });
       }
     };
 
@@ -1161,16 +1940,18 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeOverlays, overlayThumbMap]);
+  }, [mediaThumbSig]);
 
   const previewOverlayItems: PreviewOverlayThumbItem[] = useMemo(() => {
     if (activeOverlays.length === 0 || sampleWords.length === 0) return [];
-    const resolved = resolveOverlayIntervals(activeOverlays, sampleWords);
-    const byId = new Map(activeOverlays.map((o) => [o.id, o]));
+    const resolved = resolveOverlayIntervals(activeOverlays, sampleWords) as any[];
+    const byId = new Map<string, ImageOverlayItem>(activeOverlays.map((o) => [o.id, o]));
     return resolved
       .map((r) => {
-        const src = byId.get(r.id);
-        const thumbUrl = overlayThumbMap[r.id] || src?.previewThumbUrl || '';
+        const src = byId.get(String(r.id));
+        const thumbUrl =
+          overlayThumbMap[r.id as string] ||
+          (src?.previewThumbUrl && src.previewThumbUrl.length <= 9200 ? src.previewThumbUrl : '');
         return {
           id: r.id,
           mediaType: r.mediaType,
@@ -1182,10 +1963,105 @@ export const StyleStep: React.FC<StyleStepProps> = ({
           end: r.end,
           width: r.width,
           height: r.height,
+          customX: src?.customX,
+          customY: src?.customY,
+          customScale: src?.customScale,
+          removeGreenScreen: r.mediaType === 'video' ? Boolean(src?.removeGreenScreen) : false,
+          greenScreenSensitivity:
+            r.mediaType === 'video' ? src?.greenScreenSensitivity ?? 0.08 : undefined,
         };
       })
       .filter((item) => Boolean(item.thumbUrl));
   }, [activeOverlays, sampleWords, overlayThumbMap]);
+
+  // Lightweight ~5-6 KB thumbnail-only BG clips for Live Preview (full-size dataUrl stays untouched for video render)
+  const previewGreenScreenBgClips: ImageOverlayItem[] = useMemo(
+    () =>
+      greenScreenBgClips.map((bg) => {
+        const tinyThumb =
+          overlayThumbMap[bg.id] ||
+          (bg.previewThumbUrl && bg.previewThumbUrl.length <= 9200 ? bg.previewThumbUrl : '');
+        return {
+          ...bg,
+          previewThumbUrl: tinyThumb,
+        };
+      }),
+    [greenScreenBgClips, overlayThumbMap]
+  );
+
+  // Resolved interactive BG clip thumbnails for Live Preview (natural aspect ratio + drag/resize)
+  const previewBgThumbItems: PreviewOverlayThumbItem[] = useMemo(() => {
+    if (!isGreenScreenActive || previewGreenScreenBgClips.length === 0 || sampleWords.length === 0) {
+      return [];
+    }
+    const resolved = resolveOverlayIntervals(previewGreenScreenBgClips, sampleWords, true);
+    const byId = new Map<string, ImageOverlayItem>(
+      previewGreenScreenBgClips.map((b) => [b.id, b])
+    );
+    return resolved
+      .map((r) => {
+        const src = byId.get(String(r.id));
+        const thumbUrl = src?.previewThumbUrl || '';
+        return {
+          id: r.id,
+          mediaType: r.mediaType,
+          thumbUrl,
+          size: 'fullscreen' as OverlaySize,
+          position: 'center' as OverlayPosition,
+          animation: r.animation || 'none',
+          start: r.start,
+          end: r.end,
+          width: r.width,
+          height: r.height,
+          customX: src?.customX,
+          customY: src?.customY,
+          customScale: src?.customScale,
+          removeGreenScreen: r.mediaType === 'video' ? Boolean(src?.removeGreenScreen) : false,
+          greenScreenSensitivity:
+            r.mediaType === 'video' ? src?.greenScreenSensitivity ?? 0.08 : undefined,
+        };
+      })
+      .filter((item) => Boolean(item.thumbUrl));
+  }, [isGreenScreenActive, previewGreenScreenBgClips, sampleWords]);
+
+  const onUpdateOverlaysRef = useRef(onUpdateOverlays);
+  onUpdateOverlaysRef.current = onUpdateOverlays;
+  const onUpdateBgClipsRef = useRef(onUpdateGreenScreenBgClips);
+  onUpdateBgClipsRef.current = onUpdateGreenScreenBgClips;
+
+  const handleOverlayTransformChange = useCallback((id: string, patch: OverlayTransformPatch) => {
+    if (!onUpdateOverlaysRef.current) return;
+    const current = latestOverlaysRef.current;
+    const target = current.find((ov) => ov.id === id);
+    if (!target) return;
+    if (
+      target.customX === patch.customX &&
+      target.customY === patch.customY &&
+      target.customScale === patch.customScale
+    ) {
+      return;
+    }
+    const next = current.map((ov) => (ov.id === id ? { ...ov, ...patch } : ov));
+    latestOverlaysRef.current = next;
+    onUpdateOverlaysRef.current(next);
+  }, []);
+
+  const handleBgClipTransformChange = useCallback((id: string, patch: OverlayTransformPatch) => {
+    if (!onUpdateBgClipsRef.current) return;
+    const current = latestBgClipsRef.current;
+    const target = current.find((bg) => bg.id === id);
+    if (!target) return;
+    if (
+      target.customX === patch.customX &&
+      target.customY === patch.customY &&
+      target.customScale === patch.customScale
+    ) {
+      return;
+    }
+    const next = current.map((bg) => (bg.id === id ? { ...bg, ...patch } : bg));
+    latestBgClipsRef.current = next;
+    onUpdateBgClipsRef.current(next);
+  }, []);
 
   const previewTotalDuration = useMemo(() => {
     const lastWordEnd =
@@ -1216,9 +2092,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     return () => clearInterval(timer);
   }, [isPlayingPreview, usesExternalPreviewClock, previewTotalDuration]);
 
-  // Sync activeWordIndex with previewTime so captions & overlays stay locked together
-  useEffect(() => {
-    if (usesExternalPreviewClock || sampleWords.length === 0) return;
+  // Derive activeWordIndex directly from previewTime so captions & overlays stay locked without passive-effect setState cascades
+  const activeWordIndex = useMemo(() => {
+    if (usesExternalPreviewClock || sampleWords.length === 0) return 0;
     let idx = sampleWords.findIndex(
       (w) => previewTime >= w.start - 0.03 && previewTime <= w.end + 0.05
     );
@@ -1230,8 +2106,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         }
       }
     }
-    if (idx === -1) idx = 0;
-    setActiveWordIndex((prev) => (prev === idx ? prev : idx));
+    return idx === -1 ? 0 : idx;
   }, [previewTime, sampleWords, usesExternalPreviewClock]);
 
   // Current screen words
@@ -1243,7 +2118,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     : [];
   const activeWordId = sampleWords[activeWordIndex]?.id;
   const activeTopHeadlineGroup = isTopHeadlineMode
-    ? topHeadlinePreviewGroups.find((g) => g.some((w) => w.id === activeWordId)) ||
+    ? topHeadlinePreviewGroups.find((g: any) => g.some((w: any) => w.id === activeWordId)) ||
       topHeadlinePreviewGroups[0] ||
       sampleWords.slice(0, 3)
     : [];
@@ -1259,7 +2134,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     ? splitTopHeadlineIntoLines(currentScreenWords)
     : splitWordsIntoLines(currentScreenWords);
 
-  const renderGreenScreenBgClipsPanel = () => (
+  const renderGreenScreenBgClipsPanel = () => !isGreenScreenActive ? null : (
     <div className="pt-3 border-t border-slate-800/80 space-y-3">
       <input
         ref={bgImageInputRef}
@@ -1296,16 +2171,16 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               isCompressingBgImage ||
               isUploadingBgVideo ||
               Boolean(draftBgClip) ||
-              isMaxCombinedImagesReached ||
+              isMaxBgImagesReached ||
               isBgStorageFull
             }
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
               isCompressingBgImage ||
               isUploadingBgVideo ||
               Boolean(draftBgClip) ||
-              isMaxCombinedImagesReached ||
+              isMaxBgImagesReached ||
               isBgStorageFull
-                ? 'bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
                 : 'bg-[#00f5d4]/15 hover:bg-[#00f5d4]/25 text-[#00f5d4] border-[#00f5d4]/50 cursor-pointer'
             }`}
             title="Add a background image for selected timestamps"
@@ -1325,16 +2200,16 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               isCompressingBgImage ||
               isUploadingBgVideo ||
               Boolean(draftBgClip) ||
-              isMaxCombinedVideosReached ||
+              isMaxBgVideosReached ||
               isBgStorageFull
             }
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
               isCompressingBgImage ||
               isUploadingBgVideo ||
               Boolean(draftBgClip) ||
-              isMaxCombinedVideosReached ||
+              isMaxBgVideosReached ||
               isBgStorageFull
-                ? 'bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
                 : 'bg-[#f72585]/15 hover:bg-[#f72585]/25 text-[#ff6eb4] border-[#f72585]/50 cursor-pointer'
             }`}
             title="Add a muted background video clip (max 3s, 4 MB) for selected timestamps"
@@ -1349,27 +2224,21 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         </div>
       </div>
 
-      {/* Shared Quota Counter Strip (Overlays + BG Clips <= 8 Images / 8 Videos / 30 MB) */}
+      {/* Independent BG Clips Quota Counter Strip (up to 12 BG Images / 8 BG Videos) */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/75 border border-slate-800/80 text-[11px] font-mono">
         <div className="flex flex-wrap items-center gap-2 text-slate-300">
           <span>
-            Total Images:{' '}
-            <strong className={isMaxCombinedImagesReached ? 'text-amber-300' : 'text-[#00f5d4]'}>
-              {totalCombinedImages}/{MAX_OVERLAY_IMAGES}
-            </strong>{' '}
-            <span className="text-slate-500">
-              (OV {overlayImageCount} + BG {bgImageCount})
-            </span>
+            BG Images:{' '}
+            <strong className={isMaxBgImagesReached ? 'text-amber-300' : 'text-[#00f5d4]'}>
+              {bgImageCount}/{MAX_OVERLAY_IMAGES}
+            </strong>
           </span>
           <span className="text-slate-600">•</span>
           <span>
-            Total Videos:{' '}
-            <strong className={isMaxCombinedVideosReached ? 'text-amber-300' : 'text-[#ff79ba]'}>
-              {totalCombinedVideos}/{MAX_OVERLAY_VIDEOS}
-            </strong>{' '}
-            <span className="text-slate-500">
-              (OV {overlayVideoCount} + BG {bgVideoCount})
-            </span>
+            BG Videos:{' '}
+            <strong className={isMaxBgVideosReached ? 'text-amber-300' : 'text-[#ff79ba]'}>
+              {bgVideoCount}/{MAX_OVERLAY_VIDEOS}
+            </strong>
           </span>
         </div>
         <span className={isBgStorageFull ? 'text-rose-400 font-semibold' : 'text-slate-400'}>
@@ -1410,11 +2279,20 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 className="w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
                 style={{ borderColor: draftBgClip.color }}
               >
-                <img
-                  src={draftBgClip.dataUrl}
-                  alt={draftBgClip.name}
-                  className="w-full h-full object-cover"
-                />
+                {(overlayThumbMap[draftBgClip.id] || (draftBgClip.previewThumbUrl && draftBgClip.previewThumbUrl.length <= 9200 ? draftBgClip.previewThumbUrl : '')) ? (
+                  <img
+                    src={overlayThumbMap[draftBgClip.id] || draftBgClip.previewThumbUrl}
+                    alt={draftBgClip.name}
+                    width={48}
+                    height={48}
+                    decoding="async"
+                    className="w-full h-full object-cover"
+                  />
+                ) : draftBgClip.mediaType === 'video' ? (
+                  <Video className="w-4 h-4 text-[#ff79ba]" />
+                ) : (
+                  <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
+                )}
               </div>
               <div className="min-w-0">
                 <span className="text-xs font-bold text-white block truncate max-w-[180px]">
@@ -1544,8 +2422,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto pr-1">
               {words.map((item, idx) => {
-                const ownerBg = lockedBgWordOwnerMap.get(item.id);
-                const isLocked = Boolean(ownerBg);
+                const ownerItem = lockedBgWordOwnerMap.get(item.id);
+                const isLocked = Boolean(ownerItem);
+                const isBookedByOverlay = overlayWordOwnerMap.has(item.id);
                 const { minIdx, maxIdx, selectedSet } = draftBgSelectionBounds;
                 const isSelected = selectedSet.has(item.id);
                 const isAdjacent =
@@ -1560,9 +2439,16 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                     type="button"
                     disabled={!isClickable}
                     onClick={() => handleToggleWordForBgDraft(item, idx)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-all ${
+                    title={
+                      isLocked && ownerItem
+                        ? isBookedByOverlay
+                          ? `Already booked by ${ownerItem.mediaType === 'video' ? 'Video Overlay' : 'Image Overlay'}: ${ownerItem.name}`
+                          : `Already booked by ${ownerItem.mediaType === 'video' ? 'BG Video' : 'BG Image'}: ${ownerItem.name}`
+                        : undefined
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors ${
                       isLocked
-                        ? 'bg-slate-900/40 border-slate-800/70 opacity-45 cursor-not-allowed'
+                        ? 'bg-slate-950/50 border-slate-800/60 text-slate-600 opacity-35 cursor-not-allowed select-none'
                         : isSelected
                         ? 'bg-emerald-500/20 border-emerald-400 text-white cursor-pointer'
                         : isAdjacent
@@ -1570,8 +2456,8 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         : 'bg-slate-900/30 border-slate-800/50 opacity-35 text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    {isLocked && ownerBg ? (
-                      <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: ownerBg.color }} />
+                    {isLocked && ownerItem ? (
+                      <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: ownerItem.color }} />
                     ) : (
                       <span
                         className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
@@ -1585,8 +2471,15 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                       </span>
                     )}
-                    <span className="font-hind">{item.word}</span>
-                    <span className="text-[9px] font-mono text-slate-400">{item.start}s</span>
+                    <span className={`font-hind ${isLocked ? 'text-slate-500 line-through decoration-slate-600/70' : ''}`}>
+                      {item.word}
+                    </span>
+                    <span className="text-[9px] font-mono text-slate-500">{item.start}s</span>
+                    {isLocked && isBookedByOverlay && (
+                      <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                        OV
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1595,48 +2488,942 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         </div>
       )}
 
-      {/* Added Green Screen Background Clips List */}
-      {greenScreenBgClips.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-slate-400 px-0.5">
-            <span className="font-semibold text-slate-300">
-              Added Background Clips ({bgImageCount} Images • {bgVideoCount} Videos)
-            </span>
-            <span className="font-mono text-emerald-300">Plays behind graphics &amp; presenter</span>
+      {/* Visual Timeline Strip & Chronologically Sorted Background Clips List */}
+      {greenScreenBgClips.length > 0 && (() => {
+        const sortedBgEntries = greenScreenBgClips
+          .map((bg) => {
+            const matched = words.filter((w) => bg.wordIds.includes(w.id));
+            const start = matched.length > 0 ? Math.min(...matched.map((m) => Number(m.start) || 0)) : Number.POSITIVE_INFINITY;
+            const end = matched.length > 0 ? Math.max(...matched.map((m) => Number(m.end) || 0)) : 0;
+            const hasFullscreenOvConflict =
+              !areForegroundOverlaysBypassed &&
+              bg.wordIds.some((wid) => overlayWordOwnerMap.get(wid)?.size === 'fullscreen');
+            return { bg, matched, start, end, hasFullscreenOvConflict };
+          })
+          .sort((a, b) => a.start - b.start);
+
+        // Determine currently active clip index using the same non-overlapping [start, end) rule as preview
+        const activeEntryIndex = sortedBgEntries.findIndex((entry, i) => {
+          if (entry.matched.length === 0 || !Number.isFinite(entry.start)) return false;
+          const nextEntry = sortedBgEntries[i + 1];
+          const effectiveEnd =
+            nextEntry && Number.isFinite(nextEntry.start)
+              ? Math.min(entry.end, nextEntry.start)
+              : entry.end;
+          const isLast = i === sortedBgEntries.length - 1;
+          return (
+            previewTime >= entry.start &&
+            (isLast ? previewTime <= effectiveEnd : previewTime < effectiveEnd)
+          );
+        });
+
+        const anyFullscreenOvConflict = sortedBgEntries.some((entry) => entry.hasFullscreenOvConflict);
+        const playheadPct =
+          previewTotalDuration > 0
+            ? Math.max(0, Math.min(100, (previewTime / previewTotalDuration) * 100))
+            : 0;
+
+        return (
+          <div className="space-y-2.5">
+            {previewTotalDuration > 0 && (
+              <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400 font-mono">
+                  <span className="font-semibold text-slate-300">Background Timeline Coverage</span>
+                  <span className="text-cyan-300">{previewTotalDuration.toFixed(1)}s Total · Click to jump</span>
+                </div>
+                <div className="relative h-6 w-full rounded-md bg-slate-900 overflow-hidden border border-slate-800">
+                  {sortedBgEntries.map(({ bg, matched, start, end }, idx) => {
+                    if (matched.length === 0 || !Number.isFinite(start)) return null;
+                    const leftPct = Math.max(0, Math.min(100, (start / previewTotalDuration) * 100));
+                    const rawWidthPct = Math.max(0, ((end - start) / previewTotalDuration) * 100);
+                    const widthPct = Math.min(100 - leftPct, rawWidthPct);
+                    const isActiveSeg = idx === activeEntryIndex;
+                    return (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        onClick={() => setPreviewTime(start)}
+                        className={`absolute top-0 bottom-0 border-r border-slate-950/90 transition-all flex items-center justify-center text-[9px] font-bold text-slate-950 overflow-hidden cursor-pointer hover:brightness-110 ${
+                          isActiveSeg
+                            ? 'opacity-100 ring-1 ring-inset ring-white/95 z-[5] brightness-110'
+                            : 'opacity-85'
+                        }`}
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          minWidth: '3px',
+                          backgroundColor: bg.color,
+                        }}
+                        title={`#${idx + 1} ${bg.name} (${start.toFixed(1)}s – ${end.toFixed(1)}s) — Click to preview`}
+                      >
+                        {widthPct >= 5 && (
+                          <span className="truncate px-0.5 leading-none">
+                            #{idx + 1}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {/* Live playhead indicator */}
+                  <div
+                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)] z-10"
+                    style={{ left: `${playheadPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {anyFullscreenOvConflict && (
+              <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                <span>
+                  Note: A Fullscreen Foreground Overlay overlaps a background clip timestamp and will appear above the background.
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
+                <span className="font-semibold text-slate-200">
+                  Added Background Clips ({bgImageCount} Images • {bgVideoCount} Videos)
+                </span>
+                <span className="font-mono text-[10px] text-emerald-300">
+                  Chronological · Behind presenter
+                </span>
+              </div>
+              <div className="flex flex-col gap-3">
+                {sortedBgEntries.map(({ bg, matched, start, end, hasFullscreenOvConflict }, idx) => {
+                  const timeLabel =
+                    matched.length > 0 && Number.isFinite(start)
+                      ? `${start.toFixed(1)}s – ${end.toFixed(1)}s`
+                      : 'No words';
+                  const isVideo = bg.mediaType === 'video';
+                  const animOpt = OVERLAY_ANIMATION_OPTIONS.find(
+                    (a) => a.id === (bg.animation || 'none')
+                  );
+                  const animLabel =
+                    animOpt && animOpt.id !== 'none' ? animOpt.shortLabel : 'Cut';
+                  const thumbSrc =
+                    overlayThumbMap[bg.id] ||
+                    (bg.previewThumbUrl && bg.previewThumbUrl.length <= 9200 ? bg.previewThumbUrl : '');
+                  const isActiveCard = idx === activeEntryIndex;
+                  return (
+                    <div
+                      key={bg.id}
+                      className={`w-full shrink-0 min-h-[68px] flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 rounded-xl border transition-colors min-w-0 ${
+                        isActiveCard
+                          ? 'bg-emerald-950 border-emerald-400/70'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (Number.isFinite(start)) {
+                            setPreviewTime(start);
+                          }
+                        }}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
+                        title={
+                          Number.isFinite(start)
+                            ? `Jump preview to ${start.toFixed(1)}s`
+                            : bg.name
+                        }
+                      >
+                        <span
+                          className="w-6 h-6 rounded-md text-[10px] font-bold font-mono flex items-center justify-center shrink-0 text-slate-950"
+                          style={{ backgroundColor: bg.color }}
+                        >
+                          #{idx + 1}
+                        </span>
+                        <div
+                          className="relative w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+                          style={{ borderColor: bg.color }}
+                        >
+                          {thumbSrc ? (
+                            <img
+                              src={thumbSrc}
+                              alt={bg.name}
+                              width={40}
+                              height={40}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : isVideo ? (
+                            <Video className="w-4 h-4 text-[#ff79ba]" />
+                          ) : (
+                            <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
+                          )}
+                          <span
+                            className={`absolute bottom-0 inset-x-0 bg-black/75 text-[7px] font-bold text-center py-0.5 leading-none ${
+                              isVideo ? 'text-[#ff79ba]' : 'text-[#00f5d4]'
+                            }`}
+                          >
+                            {isVideo ? 'VID' : 'IMG'}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1 flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-semibold text-white group-hover:text-[#00f5d4] transition-colors truncate">
+                              {isVideo ? `BG Video #${idx + 1}` : `BG Image #${idx + 1}`}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              ({formatBytesCompact(bg.sizeBytes)})
+                            </span>
+                            {hasFullscreenOvConflict && (
+                              <span
+                                className="px-1 py-0.5 rounded text-[8px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
+                                title="Covered by a Fullscreen Foreground Overlay on overlapping words"
+                              >
+                                OV
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono truncate">
+                            {timeLabel} • {bg.wordIds.length} {bg.wordIds.length === 1 ? 'word' : 'words'} • {animLabel}
+                          </div>
+                        </div>
+                      </button>
+                      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ml-auto">
+                        {isVideo && (
+                          <label
+                            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium select-none cursor-pointer transition-colors ${
+                              bg.removeGreenScreen
+                                ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                                : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                            title="Remove green screen from this video if present"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(bg.removeGreenScreen)}
+                              onChange={() => handleToggleBgClipGreenScreen(bg.id)}
+                              className="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer"
+                            />
+                            <span className="whitespace-nowrap">Green Screen</span>
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleReplaceBgClipClick(bg)}
+                          disabled={Boolean(replacingBgId || isCompressingBgImage || isUploadingBgVideo)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 border border-slate-800 hover:border-amber-400/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                          title={isVideo ? 'Replace this background video' : 'Replace this background image'}
+                        >
+                          {replacingBgId === bg.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RotateCw className="w-3 h-3" />
+                          )}
+                          <span>{replacingBgId === bg.id ? 'Replacing...' : 'Replace'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEditBgClip(bg)}
+                          disabled={Boolean(draftBgClip)}
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBgClip(bg.id)}
+                          className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 cursor-pointer"
+                          title="Delete background clip and unlock its words"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {isVideo && bg.removeGreenScreen && (
+                        <div className="w-full pt-2 mt-0.5 border-t border-slate-800/80 flex flex-col gap-1">
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Green Screen Sensitivity</span>
+                            <span className="font-mono text-emerald-300 tabular-nums">
+                              {Math.round((bg.greenScreenSensitivity ?? 0.08) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.02}
+                            max={0.42}
+                            step={0.01}
+                            value={bg.greenScreenSensitivity ?? 0.08}
+                            onChange={(e) =>
+                              handleBgClipGreenScreenSensitivityChange(
+                                bg.id,
+                                Number(e.target.value)
+                              )
+                            }
+                            className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {greenScreenBgClips.map((bg, idx) => {
-              const matched = words.filter((w) => bg.wordIds.includes(w.id));
+        );
+      })()}
+    </div>
+  );
+
+  // Shifted Advanced Features: Image & Video Overlay Option (placed outside & below BG Image/Video layout)
+  const renderForegroundOverlaysPanel = () => (
+    <div className="mt-[50px] p-4 rounded-2xl border border-slate-800 bg-slate-900 flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-1 min-w-0">
+          <span className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-1.5">
+            <Layers className="w-3.5 h-3.5 text-[#00f5d4] shrink-0" />
+            <span>Image &amp; Video Overlays</span>
+          </span>
+          <span className="text-[11px] text-slate-400 block">
+            {showAdvancedFeatures
+              ? `Add up to ${MAX_OVERLAY_IMAGES} images & ${MAX_OVERLAY_VIDEOS} video clips (max 3s, 4 MB).`
+              : 'Add image or 3s video overlays on top of selected spoken words.'}
+          </span>
+        </div>
+        {!showAdvancedFeatures ? (
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFeatures(true)}
+            className="text-[11px] font-medium text-[#00f5d4] hover:text-[#00e5ff] underline underline-offset-2 tracking-wide transition-colors cursor-pointer shrink-0"
+          >
+            Advanced Features
+          </button>
+        ) : overlays.length === 0 && !draftOverlay ? (
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFeatures(false)}
+            className="text-[10px] font-medium text-slate-400 hover:text-slate-200 underline underline-offset-2 tracking-wide transition-colors cursor-pointer shrink-0"
+          >
+            Hide Advanced
+          </button>
+        ) : null}
+      </div>
+
+      {/* Combined Storage & Overlay Quota Bar (Visible only in Advanced Features) */}
+      {showAdvancedFeatures && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex flex-col gap-3 ${
+            isOvStorageFull
+              ? 'bg-rose-950 border-rose-500/40'
+              : 'bg-slate-950 border-slate-800'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              <Layers className="w-3.5 h-3.5 text-[#00f5d4] shrink-0" />
+              <span className="text-slate-300">
+                Combined Size:{' '}
+                <strong className={isOvStorageFull ? 'text-rose-400' : 'text-white'}>
+                  {(usedOvCombinedBytes / (1024 * 1024)).toFixed(2)} MB
+                </strong>{' '}
+                / 200.0 MB
+              </span>
+              <span className="text-slate-600">•</span>
+              <span className="text-slate-300">
+                Images: <strong className="text-[#00f5d4]">{allImageOverlayCount}/{MAX_OVERLAY_IMAGES}</strong>
+              </span>
+              <span className="text-slate-600">•</span>
+              <span className="text-slate-300">
+                Videos: <strong className="text-[#ff79ba]">{allVideoOverlayCount}/{MAX_OVERLAY_VIDEOS}</strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              <span className="text-slate-400">
+                {overlayRate <= 0 ? (
+                  <span className="text-emerald-400 font-bold">FREE</span>
+                ) : (
+                  `${overlayRate.toFixed(2)} Credits`
+                )}
+                /Image •{' '}
+                {videoOverlayRate <= 0 ? (
+                  <span className="text-emerald-400 font-bold">FREE</span>
+                ) : (
+                  `${videoOverlayRate.toFixed(2)} Credits`
+                )}
+                /Video
+              </span>
+              {overlays.length > 0 && (
+                totalOverlayCredits <= 0 ? (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                    FREE
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded bg-[#00f5d4]/15 border border-[#00f5d4]/30 text-[#00f5d4] font-semibold">
+                    +{totalOverlayCredits.toFixed(2)} Credits
+                  </span>
+                )
+              )}
+            </div>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+            <div
+              className={`h-full ${
+                ovStoragePercent >= 95
+                  ? 'bg-rose-500'
+                  : ovStoragePercent >= 80
+                  ? 'bg-amber-400'
+                  : 'bg-[#00f5d4]'
+              }`}
+              style={{ width: `${Math.max(2, ovStoragePercent)}%` }}
+            />
+          </div>
+          {isOvStorageFull && (
+            <div className="flex items-center gap-2 text-[11px] text-rose-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+              <span>
+                200.0 MB limit reached ({formatBytesCompact(remainingOvBytes)} free). Further overlay uploads are disabled for this video.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Image & Video Overlay Buttons shown only after opening Advanced Features */}
+      {showAdvancedFeatures && (
+        <div className="flex flex-wrap items-center gap-3 py-1">
+          <button
+            type="button"
+            onClick={handleAddOverlayClick}
+            disabled={canUseImageOverlays && (isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxImagesReached || isOvStorageFull)}
+            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+              !canUseImageOverlays
+                ? 'bg-slate-950 border-cyan-500/30 text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer'
+                : isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxImagesReached || isOvStorageFull
+                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
+                : 'bg-[#00f5d4]/15 hover:bg-[#00f5d4]/25 text-[#00f5d4] border-[#00f5d4]/50 cursor-pointer'
+            }`}
+            title={!canUseImageOverlays ? 'Requires 1 Month Access Pass or higher' : overlayRate <= 0 ? 'Import an image overlay (Free)' : `Import an image overlay (${overlayRate.toFixed(2)} Credits per image)`}
+          >
+            {!canUseImageOverlays ? (
+              <Lock className="w-3 h-3 text-cyan-400 shrink-0" />
+            ) : isCompressingOverlay ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {isCompressingOverlay ? 'Compressing...' : '+ Add Overlay'}
+            </span>
+            {!canUseImageOverlays && (
+              <span className="text-[9px] font-mono text-cyan-300 ml-0.5">1M+</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAddVideoOverlayClick}
+            disabled={canUseVideoOverlays && (isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxVideosReached || isOvStorageFull)}
+            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+              !canUseVideoOverlays
+                ? 'bg-slate-950 border-fuchsia-500/30 text-slate-300 hover:border-fuchsia-400/60 hover:text-fuchsia-200 cursor-pointer'
+                : isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxVideosReached || isOvStorageFull
+                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
+                : 'bg-[#f72585]/15 hover:bg-[#f72585]/25 text-[#ff6eb4] border-[#f72585]/50 cursor-pointer'
+            }`}
+            title={!canUseVideoOverlays ? 'Requires 3 Months Access Pass or VIP' : videoOverlayRate <= 0 ? 'Upload a 3-second video overlay clip up to 4 MB (Free)' : `Upload a 3-second video overlay clip up to 4 MB (${videoOverlayRate.toFixed(2)} Credits per clip)`}
+          >
+            {!canUseVideoOverlays ? (
+              <Lock className="w-3 h-3 text-fuchsia-400 shrink-0" />
+            ) : isUploadingVideoOverlay ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Video className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {isUploadingVideoOverlay ? 'Compressing Video...' : '+ Add Video (3s)'}
+            </span>
+            {!canUseVideoOverlays && (
+              <span className="text-[9px] font-mono text-fuchsia-300 ml-0.5">3M+</span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Status / Warning Banner */}
+      {ovStatusBanner && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            ovStatusBanner.type === 'warning'
+              ? 'bg-amber-950 border-amber-500/40 text-amber-200'
+              : 'bg-slate-950 border-[#00f5d4]/35 text-[#00f5d4]'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {ovStatusBanner.type === 'warning' && (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            )}
+            <span>{ovStatusBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOvStatusBanner(null)}
+            className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Active Overlay Configuration & Word Selection Panel */}
+      {showAdvancedFeatures && draftOverlay && (
+        <div className="p-4 rounded-2xl bg-[#0d1524] border border-[#00f5d4]/50 flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+                style={{ borderColor: draftOverlay.color }}
+              >
+                {(overlayThumbMap[draftOverlay.id] || (draftOverlay.previewThumbUrl && draftOverlay.previewThumbUrl.length <= 9200 ? draftOverlay.previewThumbUrl : '')) ? (
+                  <img
+                    src={overlayThumbMap[draftOverlay.id] || draftOverlay.previewThumbUrl}
+                    alt={draftOverlay.name}
+                    width={56}
+                    height={56}
+                    decoding="async"
+                    className="w-full h-full object-cover"
+                  />
+                ) : draftOverlay.mediaType === 'video' ? (
+                  <Video className="w-5 h-5 text-[#ff79ba]" />
+                ) : (
+                  <ImagePlus className="w-5 h-5 text-[#00f5d4]" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                    {draftOverlay.name}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {/* Compact In & Out Animation Dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setIsOvAnimDropdownOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    (draftOverlay.animation || 'none') !== 'none'
+                      ? 'bg-[#00f5d4]/15 border-[#00f5d4]/50 text-[#00f5d4]'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white hover:border-slate-600'
+                  }`}
+                  title="Select In & Out animation for this overlay"
+                >
+                  <Film className="w-3 h-3 shrink-0 opacity-80" />
+                  <span>
+                    {OVERLAY_ANIMATION_OPTIONS.find(
+                      (a) => a.id === (draftOverlay.animation || 'none')
+                    )?.shortLabel || 'Animation'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform ${
+                      isOvAnimDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isOvAnimDropdownOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-20"
+                      onClick={() => setIsOvAnimDropdownOpen(false)}
+                    />
+                    <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-44 rounded-xl bg-slate-950 border border-[#00f5d4]/40 shadow-2xl p-1 z-30">
+                      <div className="px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800/80 mb-0.5">
+                        In &amp; Out Animation
+                      </div>
+                      {OVERLAY_ANIMATION_OPTIONS.map((opt) => {
+                        const isSelected = (draftOverlay.animation || 'none') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftOverlay({ ...draftOverlay, animation: opt.id });
+                              setIsOvAnimDropdownOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#00f5d4]/20 text-[#00f5d4]'
+                                : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            {isSelected && <Check className="w-3 h-3 text-[#00f5d4]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCancelDraftOverlay}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveDraftOverlay}
+                disabled={draftOverlay.wordIds.length === 0}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  draftOverlay.wordIds.length === 0
+                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    : 'bg-[#00f5d4] hover:bg-[#00e5ff] text-slate-950 cursor-pointer'
+                }`}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Done</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Placement Controls: Video (Top / Bottom / Full Screen) vs Image (Size + Position) */}
+          {draftOverlay.mediaType === 'video' ? (
+            <div className="pt-3 border-t border-slate-800 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-400">
+                  Video Overlay Placement (Muted • Max 3s)
+                </span>
+                <span className="text-[10px] font-mono text-[#ff79ba]">
+                  {(() => {
+                    const clipDur = draftOverlay.duration || 0;
+                    const matchedDraft = words.filter((w) => draftOverlay.wordIds.includes(w.id));
+                    if (clipDur > 0 && matchedDraft.length > 0) {
+                      const dStart = Math.min(...matchedDraft.map((m) => Number(m.start) || 0));
+                      const dEnd = Math.max(...matchedDraft.map((m) => Number(m.end) || 0));
+                      const targetDur = Math.max(0.12, dEnd - dStart);
+                      if (targetDur < clipDur - 0.01) {
+                        const spd = clipDur / targetDur;
+                        return `${clipDur.toFixed(1)}s Clip • ${spd.toFixed(2)}x Speed`;
+                      }
+                      return `${clipDur.toFixed(1)}s Clip • 1x Loop`;
+                    }
+                    return clipDur ? `${clipDur.toFixed(1)}s Clip` : 'Video Clip';
+                  })()}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { id: 'top', label: 'Top', size: 'large' as OverlaySize, position: 'top' as OverlayPosition },
+                  { id: 'bottom', label: 'Bottom', size: 'large' as OverlaySize, position: 'bottom' as OverlayPosition },
+                  { id: 'fullscreen', label: 'Full Screen', size: 'fullscreen' as OverlaySize, position: 'center' as OverlayPosition },
+                ].map((opt) => {
+                  const isActive =
+                    opt.size === 'fullscreen'
+                      ? draftOverlay.size === 'fullscreen'
+                      : draftOverlay.size !== 'fullscreen' && draftOverlay.position === opt.position;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setDraftOverlay({
+                          ...draftOverlay,
+                          size: opt.size,
+                          position: opt.position,
+                        })
+                      }
+                      className={`py-2 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                        isActive
+                          ? 'border-[#f72585] bg-[#f72585]/20 text-[#ff79ba]'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800">
+              <div className="flex flex-col gap-2">
+                <span className="text-[11px] font-medium text-slate-400 block">
+                  Overlay Size
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'medium', label: 'Medium' },
+                      { id: 'large', label: 'Large' },
+                      { id: 'fullscreen', label: 'Full Screen' },
+                    ] as { id: OverlaySize; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setDraftOverlay({ ...draftOverlay, size: opt.id })
+                      }
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                        draftOverlay.size === opt.id
+                          ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4]'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                className={`flex flex-col gap-2 ${
+                  draftOverlay.size === 'fullscreen'
+                    ? 'opacity-40 pointer-events-none select-none'
+                    : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Overlay Position
+                  </span>
+                  {draftOverlay.size === 'fullscreen' && (
+                    <span className="text-[10px] font-mono text-[#00f5d4]">
+                      Covers Full Frame
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'top', label: 'Top' },
+                      { id: 'center', label: 'Center' },
+                      { id: 'bottom', label: 'Bottom' },
+                    ] as { id: OverlayPosition; label: string }[]
+                  ).map((pos) => (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      disabled={draftOverlay.size === 'fullscreen'}
+                      onClick={() =>
+                        setDraftOverlay({ ...draftOverlay, position: pos.id })
+                      }
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                        draftOverlay.position === pos.id
+                          ? 'border-[#f72585] bg-[#f72585]/20 text-[#ff79ba]'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Contiguous Spoken Word Selector for Active Overlay */}
+          <div className="pt-3 border-t border-slate-800 flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span className="text-[#00f5d4] font-medium">
+                Overlay Selection Mode Active — Select continuous words:
+              </span>
+              {draftOverlay.wordIds.length > 0 && (
+                <span className="font-mono text-[#00f5d4]">
+                  {(() => {
+                    const m = words.filter((w) => draftOverlay.wordIds.includes(w.id));
+                    return m.length > 0
+                      ? `${Math.min(...m.map((x) => x.start)).toFixed(1)}s – ${Math.max(
+                          ...m.map((x) => x.end)
+                        ).toFixed(1)}s`
+                      : '';
+                  })()}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto pr-1">
+              {words.map((item, idx) => {
+                const ownerOverlay = lockedOvWordOwnerMap.get(item.id);
+                const isLockedByOther = Boolean(ownerOverlay);
+                const isBookedByBg = bgClipWordOwnerMap.has(item.id);
+                const { minIdx, maxIdx, selectedSet } = draftOvSelectionBounds;
+                const isSelectedForDraft = selectedSet.has(item.id);
+                const isBoundarySelected =
+                  isSelectedForDraft && (idx === minIdx || idx === maxIdx);
+                const isInnerSelected =
+                  isSelectedForDraft && idx > minIdx && idx < maxIdx;
+                const isAdjacentAvailable =
+                  !isLockedByOther &&
+                  !isSelectedForDraft &&
+                  (selectedSet.size === 0 || idx === minIdx - 1 || idx === maxIdx + 1);
+                const isClickable =
+                  !isLockedByOther &&
+                  (isSelectedForDraft || isAdjacentAvailable);
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={!isClickable}
+                    onClick={() => handleToggleWordForOvDraft(item, idx)}
+                    title={
+                      isLockedByOther && ownerOverlay
+                        ? isBookedByBg
+                          ? `Already booked by ${ownerOverlay.mediaType === 'video' ? 'BG Video' : 'BG Image'}: ${ownerOverlay.name}`
+                          : `Already booked by ${ownerOverlay.mediaType === 'video' ? 'Video Overlay' : 'Image Overlay'}: ${ownerOverlay.name}`
+                        : undefined
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors text-left ${
+                      isLockedByOther
+                        ? 'bg-slate-950/50 border-slate-800/60 text-slate-600 opacity-35 cursor-not-allowed select-none'
+                        : isSelectedForDraft
+                        ? 'bg-[#00f5d4]/15 border-[#00f5d4] text-white cursor-pointer'
+                        : isAdjacentAvailable
+                        ? 'bg-slate-800 hover:bg-slate-750 border-slate-600 hover:border-[#00f5d4]/70 cursor-pointer'
+                        : 'bg-slate-900/30 border-slate-800/50 opacity-35 cursor-not-allowed'
+                    }`}
+                  >
+                    {isLockedByOther && ownerOverlay ? (
+                      <span
+                        className="w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0"
+                        style={{
+                          borderColor: ownerOverlay.color,
+                          backgroundColor: `${ownerOverlay.color}22`,
+                        }}
+                      >
+                        <Lock className="w-2.5 h-2.5" style={{ color: ownerOverlay.color }} />
+                      </span>
+                    ) : (
+                      <span
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 transition-colors ${
+                          isSelectedForDraft
+                            ? 'bg-[#00f5d4] border-[#00f5d4] text-slate-950'
+                            : isAdjacentAvailable
+                            ? 'bg-slate-950 border-slate-500'
+                            : 'bg-slate-950/60 border-slate-800'
+                        }`}
+                      >
+                        {isSelectedForDraft && (
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        )}
+                      </span>
+                    )}
+
+                    <span
+                      className={`font-hind ${
+                        isSelectedForDraft
+                          ? 'text-[#00f5d4] font-semibold'
+                          : isLockedByOther
+                          ? 'text-slate-500 line-through decoration-slate-600/70'
+                          : 'text-slate-100'
+                      }`}
+                    >
+                      {item.word}
+                    </span>
+
+                    <span className="text-[9px] font-mono text-slate-500">
+                      {item.start}s
+                    </span>
+
+                    {isLockedByOther && isBookedByBg && (
+                      <span
+                        className="px-1 py-0.5 rounded text-[8px] font-bold bg-slate-800 text-slate-400 border border-slate-700 font-mono"
+                        title="Already booked by Green Screen BG Image/Video"
+                      >
+                        BG
+                      </span>
+                    )}
+
+                    {isBoundarySelected && (
+                      <span className="text-[9px] font-mono text-[#00f5d4] opacity-80">
+                        edge
+                      </span>
+                    )}
+                    {isInnerSelected && (
+                      <span className="text-[9px] font-mono text-slate-400">
+                        in
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Saved Overlays Strip */}
+      {showAdvancedFeatures && overlays.length > 0 && (
+        <div className="pt-8 border-t border-slate-800 flex flex-col gap-4 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
+            <span className="font-semibold uppercase tracking-wider text-slate-300">
+              Added Overlays ({allImageOverlayCount} Images • {allVideoOverlayCount} Videos)
+            </span>
+            <span className="font-mono text-[#00f5d4]">
+              Subtitles always stay on top layer
+            </span>
+          </div>
+          <div className="flex flex-col gap-3">
+            {overlays.map((ov, idx) => {
+              const matched = words.filter((w) => ov.wordIds.includes(w.id));
               const timeLabel =
                 matched.length > 0
                   ? `${Math.min(...matched.map((m) => m.start)).toFixed(1)}s–${Math.max(
                       ...matched.map((m) => m.end)
                     ).toFixed(1)}s`
                   : 'No words';
-              const isVideo = bg.mediaType === 'video';
+              const isVideo = ov.mediaType === 'video';
+              const spanStart = matched.length > 0 ? Math.min(...matched.map((m) => Number(m.start) || 0)) : 0;
+              const spanEnd = matched.length > 0 ? Math.max(...matched.map((m) => Number(m.end) || 0)) : 0;
+              const targetDur = Math.max(0.12, spanEnd - spanStart);
+              const clipDur = ov.duration || 0;
+              const videoModeBadge =
+                isVideo && matched.length > 0 && clipDur > 0
+                  ? targetDur < clipDur - 0.01
+                    ? ` • ${(clipDur / targetDur).toFixed(2)}x`
+                    : ' • 1x Loop'
+                  : '';
               const animOpt = OVERLAY_ANIMATION_OPTIONS.find(
-                (a) => a.id === (bg.animation || 'none')
+                (a) => a.id === (ov.animation || 'none')
               );
               const animBadge =
                 animOpt && animOpt.id !== 'none' ? ` • ${animOpt.shortLabel}` : '';
+              const placementLabel =
+                ov.size === 'fullscreen'
+                  ? 'Full Screen'
+                  : isVideo
+                  ? ov.position === 'top'
+                    ? 'Top'
+                    : 'Bottom'
+                  : `${ov.size} • ${ov.position}`;
+              const thumbSrc =
+                overlayThumbMap[ov.id] ||
+                (ov.previewThumbUrl && ov.previewThumbUrl.length <= 9200 ? ov.previewThumbUrl : '');
               return (
                 <div
-                  key={bg.id}
-                  className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-950/80 border border-slate-800"
+                  key={ov.id}
+                  className="w-full shrink-0 min-h-[68px] flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 rounded-xl bg-slate-950 border border-slate-800 min-w-0"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
                     <div
-                      className="relative w-9 h-9 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
-                      style={{ borderColor: bg.color }}
+                      className="relative w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+                      style={{ borderColor: ov.color }}
                     >
-                      {bg.dataUrl ? (
+                      {thumbSrc ? (
                         <img
-                          src={bg.dataUrl}
-                          alt={bg.name}
+                          src={thumbSrc}
+                          alt={ov.name}
+                          width={40}
+                          height={40}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
-                      ) : (
+                      ) : isVideo ? (
                         <Video className="w-4 h-4 text-[#ff79ba]" />
+                      ) : (
+                        <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
                       )}
                       {isVideo && (
                         <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[7px] font-bold text-center text-[#ff79ba] py-0.5 leading-none">
@@ -1644,42 +3431,95 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1 flex flex-col gap-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: bg.color }}
+                          style={{ backgroundColor: ov.color }}
                         />
                         <span className="text-xs font-semibold text-white truncate">
-                          {isVideo ? `BG Video #${idx + 1}` : `BG Image #${idx + 1}`}
+                          {isVideo ? `Video #${idx + 1}` : `Image #${idx + 1}`}
                         </span>
-                        <span className="text-[10px] font-mono text-slate-400">
-                          ({formatBytesCompact(bg.sizeBytes)})
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          ({formatBytesCompact(ov.sizeBytes)})
                         </span>
                       </div>
                       <div className="text-[10px] text-slate-400 font-mono truncate">
-                        Full BG{animBadge} • {bg.wordIds.length}w ({timeLabel})
+                        {placementLabel}{animBadge} • {ov.wordIds.length}w ({timeLabel}){videoModeBadge}
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ml-auto">
+                    {isVideo && (
+                      <label
+                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium select-none cursor-pointer transition-colors ${
+                          ov.removeGreenScreen
+                            ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                        title="Remove green screen from this video if present"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(ov.removeGreenScreen)}
+                          onChange={() => handleToggleOverlayGreenScreen(ov.id)}
+                          className="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer"
+                        />
+                        <span className="whitespace-nowrap">Green Screen</span>
+                      </label>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleEditBgClip(bg)}
-                      disabled={Boolean(draftBgClip)}
-                      className="px-2 py-1 rounded-lg text-[11px] font-medium text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:opacity-40"
+                      onClick={() => handleReplaceOverlayClick(ov)}
+                      disabled={Boolean(replacingOvId || isCompressingOverlay || isUploadingVideoOverlay)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 border border-slate-800 hover:border-amber-400/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                      title={isVideo ? 'Replace this overlay video' : 'Replace this overlay image'}
+                    >
+                      {replacingOvId === ov.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RotateCw className="w-3 h-3" />
+                      )}
+                      <span>{replacingOvId === ov.id ? 'Replacing...' : 'Replace'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEditOverlay(ov)}
+                      disabled={Boolean(draftOverlay)}
+                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
                     >
                       Edit
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteBgClip(bg.id)}
+                      onClick={() => handleDeleteOverlay(ov.id)}
                       className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 cursor-pointer"
-                      title="Delete background clip and unlock its words"
+                      title="Delete overlay and unlock its words"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  {isVideo && ov.removeGreenScreen && (
+                    <div className="w-full pt-2 mt-0.5 border-t border-slate-800/80 flex flex-col gap-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Green Screen Sensitivity</span>
+                        <span className="font-mono text-emerald-300 tabular-nums">
+                          {Math.round((ov.greenScreenSensitivity ?? 0.08) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.02}
+                        max={0.42}
+                        step={0.01}
+                        value={ov.greenScreenSensitivity ?? 0.08}
+                        onChange={(e) =>
+                          handleOverlayGreenScreenSensitivityChange(ov.id, Number(e.target.value))
+                        }
+                        className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1689,81 +3529,41 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     </div>
   );
 
+  const [activeStepTab, setActiveStepTab] = useState<'quick' | 'customize' | 'pro'>('quick');
+
   return (
-    <div className="w-full max-w-4xl mx-auto py-6 px-4">
-      {/* Tiny top-left Back button to return to words & overlays editing */}
-      <div className="flex items-center justify-start mb-2.5">
+    <div className="w-full max-w-4xl mx-auto py-6 px-4 pb-28">
+      {/* Hidden gallery image & video inputs for Foreground Overlays */}
+      <input
+        ref={overlayFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleOverlayFileSelected}
+        className="hidden"
+      />
+      <input
+        ref={overlayVideoFileInputRef}
+        type="file"
+        accept="video/*"
+        onChange={handleVideoOverlayFileSelected}
+        className="hidden"
+      />
+
+      {/* Tiny top-left Back button to return to words editing */}
+      <div className="flex items-center justify-between mb-4">
         <button
           type="button"
           onClick={onBackToEdit}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-[#00f5d4]/40 text-[10px] font-medium text-slate-400 hover:text-[#00f5d4] transition-colors cursor-pointer"
-          title="Back to Edit Words & Overlays"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-[#00f5d4]/40 text-xs font-medium text-slate-400 hover:text-[#00f5d4] transition-colors cursor-pointer"
+          title="Back to Edit Words"
         >
-          <ArrowLeft className="w-2.5 h-2.5" />
-          <span>Back</span>
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Edit Words</span>
         </button>
+
       </div>
 
-      {/* Aspect Ratio Card: Manual Override Controls */}
-      <div className="mb-6 p-4 rounded-xl bg-slate-900/90 border border-[#00f5d4]/30 text-xs shadow-md space-y-3">
 
-        {/* Manual Aspect Ratio Selection Controls */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-0.5">
-          <span className="text-slate-300 font-medium text-[11px] flex items-center gap-1.5">
-            <Video className="w-3.5 h-3.5 text-[#00f5d4]" />
-            <span>Set Aspect Ratio (Manual Override):</span>
-          </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full sm:w-auto">
-            <button
-              onClick={() => onAspectSelect?.('9:16')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                isVertical916
-                  ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
-                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <span>9:16</span>
-              <span className="text-[10px] opacity-75 hidden sm:inline">Reels</span>
-            </button>
-
-            <button
-              onClick={() => onAspectSelect?.('4:5')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                isFeed45
-                  ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
-                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <span>4:5</span>
-              <span className="text-[10px] opacity-75 hidden sm:inline">FB Feed</span>
-            </button>
-
-            <button
-              onClick={() => onAspectSelect?.('16:9')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                isLandscape
-                  ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
-                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <span>16:9</span>
-              <span className="text-[10px] opacity-75 hidden sm:inline">Landscape</span>
-            </button>
-
-            <button
-              onClick={() => onAspectSelect?.('1:1')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                isSquare
-                  ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
-                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <span>1:1</span>
-              <span className="text-[10px] opacity-75 hidden sm:inline">Square</span>
-            </button>
-          </div>
-        </div>
-      </div>
 
       {/* Dedicated Green Screen Mode Toggle */}
       <label
@@ -1865,15 +3665,15 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         </span>
       </label>
 
-      {/* Advanced Features: Sound Effects & No Need Caption */}
-      <div className="mb-6 p-3.5 rounded-xl border border-indigo-500/40 bg-slate-900/90 shadow-md space-y-2.5">
+      {/* Advanced Features: 3-Column Compact Grid */}
+      <div className="mb-5 p-3 rounded-xl border border-indigo-500/40 bg-slate-900/90 shadow-md space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-indigo-300 flex items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-indigo-300 flex items-center gap-1.5">
             <span>Advanced Video Features</span>
           </span>
-          <span className="text-[10px] font-mono text-slate-400">Optional Add-ons</span>
+          <span className="text-[9.5px] font-mono text-slate-400">Optional Add-ons</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
           <label
             onClick={(e) => {
               if (!canUse3Months) {
@@ -1881,9 +3681,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onOpenAccessPass?.();
               }
             }}
-            className="flex items-center justify-between p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
+            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
               {!canUse3Months ? (
                 <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
               ) : (
@@ -1900,15 +3700,26 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       useSoundEffects: e.target.checked,
                     });
                   }}
-                  className="w-4 h-4 accent-[#00f5d4] rounded cursor-pointer"
+                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
                 />
               )}
-              <span className="text-xs font-semibold text-white">Use Sound Effects (SFX)</span>
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                  Use Sound Effects (SFX)
+                </span>
+                <span className="text-[9px] text-slate-400 leading-tight truncate">
+                  Whoosh &amp; pop sync audio
+                </span>
+              </div>
             </div>
             {!canUse3Months ? (
-              <span className="text-[10px] font-mono font-bold text-fuchsia-300">3M+ Pass</span>
+              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
+                3M+
+              </span>
             ) : (
-              <span className="text-[10px] font-mono font-bold text-amber-300">+2.00 Credits</span>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[9px] font-bold border border-amber-500/30 shrink-0">
+                +2 Cr
+              </span>
             )}
           </label>
 
@@ -1919,9 +3730,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onOpenAccessPass?.();
               }
             }}
-            className="flex items-center justify-between p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
+            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
               {!canUse1Month ? (
                 <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               ) : (
@@ -1938,15 +3749,26 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       noCaptions: e.target.checked,
                     });
                   }}
-                  className="w-4 h-4 accent-[#00f5d4] rounded cursor-pointer"
+                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
                 />
               )}
-              <span className="text-xs font-semibold text-white">No Need Caption</span>
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                  No Need Caption
+                </span>
+                <span className="text-[9px] text-slate-400 leading-tight truncate">
+                  Overlays &amp; SFX only
+                </span>
+              </div>
             </div>
             {!canUse1Month ? (
-              <span className="text-[10px] font-mono font-bold text-cyan-300">1M+ Pass</span>
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
+                1M+
+              </span>
             ) : (
-              <span className="text-[10px] font-mono text-slate-400">Overlays / SFX Only</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[9px] font-semibold border border-slate-700 shrink-0">
+                NO TXT
+              </span>
             )}
           </label>
 
@@ -1957,11 +3779,11 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onOpenAccessPass?.();
               }
             }}
-            className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
+            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               {!canUse6MonthsVip ? (
-                <Lock className="w-4 h-4 text-fuchsia-400 shrink-0" />
+                <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
               ) : (
                 <input
                   type="checkbox"
@@ -1976,23 +3798,25 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       autoDynamicZoom: e.target.checked,
                     });
                   }}
-                  className="w-4 h-4 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
                 />
               )}
-              <div className="flex flex-col">
-                <span className="text-xs font-semibold text-white">Auto Dynamic Zoom (AI)</span>
-                <span className="text-[10px] text-slate-400">
-                  AI picks hooks, numbers &amp; key moments — skips overlays
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                  Auto Dynamic Zoom (AI)
+                </span>
+                <span className="text-[9px] text-slate-400 leading-tight truncate">
+                  AI picks hooks &amp; key moments
                 </span>
               </div>
             </div>
             {!canUse6MonthsVip ? (
-              <span className="px-2 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[10px] font-bold border border-fuchsia-500/35 shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
                 VIP
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/30 shrink-0">
-                INCLUDED
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+                INCL
               </span>
             )}
           </label>
@@ -2004,13 +3828,13 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onOpenAccessPass?.();
               }
             }}
-            className={`flex items-center justify-between p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isMixingEnglish ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
+            className={`flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isMixingEnglish ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               {!canUse1Month ? (
-                <Lock className="w-4 h-4 text-cyan-400 shrink-0" />
+                <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               ) : isMixingEnglish ? (
-                <Loader2 className="w-4 h-4 text-[#00f5d4] animate-spin shrink-0" />
+                <Loader2 className="w-3.5 h-3.5 text-[#00f5d4] animate-spin shrink-0" />
               ) : (
                 <input
                   type="checkbox"
@@ -2030,28 +3854,31 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       });
                     }
                   }}
-                  className="w-4 h-4 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
                 />
               )}
-              <div className="flex flex-col">
-                <span className="text-xs font-semibold text-white">Mix English Words (Bilingual)</span>
-                <span className="text-[10px] text-slate-400">
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                  Mix English Words
+                </span>
+                <span className="text-[9px] text-slate-400 leading-tight truncate">
                   {isMixingEnglish
-                    ? 'Converting spoken English words...'
-                    : 'English words in English font, Bengali stays Bengali'}
+                    ? 'Converting English words...'
+                    : 'Bilingual EN + BN fonts'}
                 </span>
               </div>
             </div>
             {!canUse1Month ? (
-              <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[10px] font-bold border border-cyan-500/35 shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
                 1M+
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/30 shrink-0">
-                INCLUDED
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+                INCL
               </span>
             )}
           </label>
+
           <label
             onClick={(e) => {
               if (!canUse3Months) {
@@ -2059,13 +3886,13 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onOpenAccessPass?.();
               }
             }}
-            className={`flex items-center justify-between p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isAnalyzingEmoji ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
+            className={`flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isAnalyzingEmoji ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               {!canUse3Months ? (
-                <Lock className="w-4 h-4 text-fuchsia-400 shrink-0" />
+                <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
               ) : isAnalyzingEmoji ? (
-                <Loader2 className="w-4 h-4 text-[#00f5d4] animate-spin shrink-0" />
+                <Loader2 className="w-3.5 h-3.5 text-[#00f5d4] animate-spin shrink-0" />
               ) : (
                 <input
                   type="checkbox"
@@ -2085,25 +3912,27 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       });
                     }
                   }}
-                  className="w-4 h-4 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
                 />
               )}
-              <div className="flex flex-col">
-                <span className="text-xs font-semibold text-white">Auto Emoji Pop (AI)</span>
-                <span className="text-[10px] text-slate-400">
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                  Auto Emoji Pop (AI)
+                </span>
+                <span className="text-[9px] text-slate-400 leading-tight truncate">
                   {isAnalyzingEmoji
-                    ? 'Llama AI picking reaction emojis...'
-                    : 'Llama AI pops reaction emojis — skips overlays'}
+                    ? 'Picking reaction emojis...'
+                    : 'AI pops reaction emojis'}
                 </span>
               </div>
             </div>
             {!canUse3Months ? (
-              <span className="px-2 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[10px] font-bold border border-fuchsia-500/35 shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
                 3M+
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/30 shrink-0">
-                INCLUDED
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+                INCL
               </span>
             )}
           </label>
@@ -2115,11 +3944,11 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onOpenAccessPass?.();
               }
             }}
-            className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
+            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               {!canUse1Month ? (
-                <Lock className="w-4 h-4 text-cyan-400 shrink-0" />
+                <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               ) : (
                 <input
                   type="checkbox"
@@ -2134,23 +3963,25 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       highlighterMarker: e.target.checked,
                     });
                   }}
-                  className="w-4 h-4 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
                 />
               )}
-              <div className="flex flex-col">
-                <span className="text-xs font-semibold text-white">Highlighter Marker</span>
-                <span className="text-[10px] text-slate-400">
-                  Vivid highlighter brush wipe on the active word
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                  Highlighter Marker
+                </span>
+                <span className="text-[9px] text-slate-400 leading-tight truncate">
+                  Brush wipe on active word
                 </span>
               </div>
             </div>
             {!canUse1Month ? (
-              <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[10px] font-bold border border-cyan-500/35 shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
                 1M+
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/30 shrink-0">
-                INCLUDED
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+                INCL
               </span>
             )}
           </label>
@@ -2902,36 +4733,23 @@ export const StyleStep: React.FC<StyleStepProps> = ({
       </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* LEFT COLUMN: Subtitle Template Preview (Dark Mockup Frame - NO VIDEO) */}
-        <div className="lg:col-span-5 flex flex-col items-center">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN: Subtitle Template Preview (Dark Mockup Frame - Sticky on desktop) */}
+        <div className="lg:col-span-5 lg:sticky lg:top-4 flex flex-col items-center">
           <div className="w-full flex items-center justify-between text-xs text-slate-400 mb-2">
             <span className="font-medium text-slate-200 flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-[#00f5d4]" />
               Template Preview ({aspectType})
             </span>
-            <button
-              onClick={() => setIsPlayingPreview(!isPlayingPreview)}
-              className="flex items-center gap-1 text-[11px] text-[#00f5d4] hover:underline cursor-pointer"
-            >
-              {isPlayingPreview ? (
-                <>
-                  <Pause className="w-3 h-3" />
-                  <span>Pause</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3 h-3" />
-                  <span>Play</span>
-                </>
-              )}
-            </button>
           </div>
 
           {/* Live Preview Stage (Static ~6-7 KB Video Thumbnail + ~3-4 KB Overlay Thumbnails — Zero Video Playback) */}
           {currentStyle.noCaptions ? (
             <div className="w-full flex flex-col items-center">
-              <div className={`relative ${previewAspectClass} w-full mx-auto rounded-2xl bg-gradient-to-b from-[#0e1626] to-[#080d17] border border-slate-800 overflow-hidden shadow-2xl flex flex-col justify-center p-3.5`}>
+              <div
+                onClick={pausePreview}
+                className={`relative ${previewAspectClass} w-full mx-auto rounded-2xl bg-gradient-to-b from-[#0e1626] to-[#080d17] border border-slate-800 overflow-hidden shadow-2xl flex flex-col justify-center p-3.5`}
+              >
                 {mainVideoThumbUrl && (
                   <>
                     <img
@@ -2948,7 +4766,10 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   overlays={previewOverlayItems}
                   currentTime={previewTime}
                   aspectType={aspectType}
-                  zIndexClass="z-[5]"
+                  zIndexClass="z-[15]"
+                  renderMode="full"
+                  onTransformChange={handleOverlayTransformChange}
+                  onInteractionStart={pausePreview}
                 />
                 {!mainVideoThumbUrl && previewOverlayItems.length === 0 && (
                   <div className="relative z-10 flex flex-col items-center justify-center text-center px-4 gap-2">
@@ -2968,7 +4789,10 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   max={previewTotalDuration}
                   step={0.05}
                   value={Math.min(previewTotalDuration, previewTime)}
-                  onChange={(e) => setPreviewTime(Number(e.target.value))}
+                  onChange={(e) => {
+                    pausePreview();
+                    setPreviewTime(Number(e.target.value));
+                  }}
                   className="flex-1 h-1 accent-[#00f5d4] cursor-pointer"
                   aria-label="Preview timeline"
                 />
@@ -2985,6 +4809,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 aspectRatio={aspectType}
                 videoThumbUrl={mainVideoThumbUrl}
                 overlays={previewOverlayItems}
+                onOverlayTransformChange={handleOverlayTransformChange}
                 isPlaying={isPlayingPreview}
                 onPlayingChange={setIsPlayingPreview}
               />
@@ -3001,9 +4826,13 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 style={currentStyle}
                 aspectType={aspectType}
                 duration={videoMetadata?.duration || 15}
-                videoUrl={videoUrl}
-                greenScreenBgClips={greenScreenBgClips}
+                videoUrl={currentStyle.useGreenScreen ? videoUrl : undefined}
+                videoThumbUrl={mainVideoThumbUrl}
+                greenScreenBgClips={previewGreenScreenBgClips}
+                bgOverlayItems={previewBgThumbItems}
+                onBgTransformChange={handleBgClipTransformChange}
                 isPlaying={isPlayingPreview}
+                onPausePreview={pausePreview}
                 isAnalyzing={explainerAnalyzing}
                 analyzeError={explainerAnalyzeError}
                 onBoxChange={(nextBox) =>
@@ -3051,6 +4880,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 duration={videoMetadata?.duration || 15}
                 videoThumbUrl={mainVideoThumbUrl}
                 overlays={previewOverlayItems}
+                onOverlayTransformChange={handleOverlayTransformChange}
                 isPlaying={isPlayingPreview}
                 isAnalyzing={aiAnalyzing}
                 useLighting={Boolean(currentStyle.aiUseLighting)}
@@ -3097,11 +4927,15 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   onRequestAiPlan?.(false, selectedAiFormat, selectedAiPopMode)
                 }
                 onOpenAddCredits={onOpenAddCredits}
+                onPausePreview={pausePreview}
               />
             </div>
           ) : (
             <div className="w-full flex flex-col items-center">
-              <div className={`relative ${previewAspectClass} w-full mx-auto rounded-2xl bg-gradient-to-b from-[#0e1626] to-[#080d17] border border-[#00f5d4]/30 overflow-hidden shadow-2xl flex flex-col justify-between p-3.5`}>
+              <div
+                onClick={pausePreview}
+                className={`relative ${previewAspectClass} w-full mx-auto rounded-2xl bg-gradient-to-b from-[#0e1626] to-[#080d17] border border-[#00f5d4]/30 overflow-hidden shadow-2xl flex flex-col justify-between ${isGreenScreenMode ? 'p-0' : 'p-3.5'}`}
+              >
                 {/* Static ~6-7 KB Main Video Thumbnail Backdrop (non-Green Screen modes) */}
                 {!isGreenScreenMode && mainVideoThumbUrl && (
                   <>
@@ -3116,14 +4950,26 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   </>
                 )}
 
-                {/* Static ~3-4 KB Overlay Thumbnails Layer (behind captions in standard modes) */}
+                {/* Static ~5-6 KB Overlay Thumbnails Layer (Natural Aspect Ratio + Interactive Border/Resize/Move) */}
                 {!isGreenScreenMode && (
-                  <PreviewOverlayLayer
-                    overlays={previewOverlayItems}
-                    currentTime={previewTime}
-                    aspectType={aspectType}
-                    zIndexClass="z-[5]"
-                  />
+                  <>
+                    <PreviewOverlayLayer
+                      overlays={previewOverlayItems}
+                      currentTime={previewTime}
+                      aspectType={aspectType}
+                      zIndexClass="z-[5]"
+                      renderMode="media"
+                    />
+                    <PreviewOverlayLayer
+                      overlays={previewOverlayItems}
+                      currentTime={previewTime}
+                      aspectType={aspectType}
+                      zIndexClass="z-[25]"
+                      renderMode="controls"
+                      onTransformChange={handleOverlayTransformChange}
+                      onInteractionStart={pausePreview}
+                    />
+                  </>
                 )}
 
                 {/* Floating Auto Emoji Pop Preview Layer */}
@@ -3173,10 +5019,15 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       style={currentStyle}
                       aspectType={aspectType}
                       videoUrl={videoUrl}
-                      greenScreenBgClips={greenScreenBgClips}
+                      greenScreenBgClips={previewGreenScreenBgClips}
+                      bgOverlayItems={previewBgThumbItems}
                       foregroundOverlays={previewOverlayItems}
+                      onBgTransformChange={handleBgClipTransformChange}
+                      onOverlayTransformChange={handleOverlayTransformChange}
                       currentTime={previewTime}
+                      isPlaying={isPlayingPreview}
                       onStyleChange={onStyleChange}
+                      onPausePreview={pausePreview}
                     />
                 ) : isRingMode ? (
                   <TireRingPreview
@@ -3246,7 +5097,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                               transform: is3d ? 'perspective(460px) rotateX(10deg) rotateY(-4deg)' : undefined,
                             }}
                           >
-                            {lineWords.map((item) => {
+                            {lineWords.map((item: any) => {
                               const sampleIdx = sampleWords.findIndex((w) => w.id === item.id);
                               const isActive = sampleIdx === activeWordIndex;
                               const extrude3dLayers = is3d
@@ -3309,7 +5160,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         fontFamily: `"${currentStyle.fontFamily}", sans-serif`,
                       }}
                     >
-                      {previewLines.map((lineWords, lineIdx) => (
+                      {previewLines.map((lineWords: any, lineIdx) => (
                         <div key={lineIdx} className="flex flex-wrap items-center justify-center gap-1.5">
                           {lineWords.map((item) => {
                             const sampleIdx = sampleWords.findIndex((w) => w.id === item.id);
@@ -3398,7 +5249,10 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   max={previewTotalDuration}
                   step={0.05}
                   value={Math.min(previewTotalDuration, previewTime)}
-                  onChange={(e) => setPreviewTime(Number(e.target.value))}
+                  onChange={(e) => {
+                    pausePreview();
+                    setPreviewTime(Number(e.target.value));
+                  }}
                   className="flex-1 h-1 accent-[#00f5d4] cursor-pointer"
                   aria-label="Preview timeline"
                 />
@@ -3408,10 +5262,32 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               </div>
             </div>
           )}
+
+          {/* Circular Play / Pause Button outside below Live Preview */}
+          <div className="mt-3 flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => setIsPlayingPreview((prev) => !prev)}
+              aria-label={isPlayingPreview ? 'Pause live preview' : 'Play live preview'}
+              title={isPlayingPreview ? 'Pause Preview' : 'Play Preview'}
+              className={`w-11 h-11 rounded-full flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer shadow-lg ${
+                isPlayingPreview
+                  ? 'bg-[#00f5d4]/15 border-[#00f5d4] text-[#00f5d4] shadow-[0_0_16px_rgba(0,245,212,0.3)] hover:bg-[#00f5d4]/25'
+                  : 'bg-white border-white text-slate-950 shadow-[0_0_18px_rgba(255,255,255,0.28)] hover:bg-slate-100'
+              }`}
+            >
+              {isPlayingPreview ? (
+                <Pause className="w-5 h-5 fill-current" />
+              ) : (
+                <Play className="w-5 h-5 fill-current ml-0.5" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* RIGHT COLUMN: Controls (Fonts, Colors, Presets, Highlights) */}
         <div className="lg:col-span-7 space-y-6">
+          <div className="space-y-6">
 
           {/* DEDICATED MODE CONTROLS (Mutually exclusive so layouts never conflict) */}
           {currentStyle.noCaptions ? (
@@ -4945,6 +6821,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 )}
               </div>
 
+              {/* Shifted Overlay Option (Outside & below Green Screen BG Image/Video card) */}
+              {renderForegroundOverlaysPanel()}
+
               {/* 5. Visual Scenes, Brand Custom PNG Uploads & 96-Icon Swapper */}
               <div className="p-4 rounded-xl border border-slate-800 bg-slate-900/75 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -6474,6 +8353,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 </div>
               </div>
 
+              {/* Shifted Overlay Option (Outside & below Green Screen BG Image/Video card) */}
+              {renderForegroundOverlaysPanel()}
+
               {/* 2. Thick 80px+ 3D Fonts & Typography */}
               <div className="p-4 rounded-xl border border-slate-800 bg-slate-900/60 space-y-4">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -7491,327 +9373,343 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             </div>
           )}
 
-          {/* Resolution Selector, Cost Summary & Generate Button */}
-          <div className="pt-2 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-900/80 border border-[#00f5d4]/20 text-xs">
-              <div className="flex items-center gap-2 text-slate-300">
-                <span className="w-2 h-2 rounded-full bg-[#00f5d4] animate-pulse"></span>
-                <span className="font-semibold text-white">Export Resolution</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!canUse1Month) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    onStyleChange({ ...currentStyle, resolution: '1080p' });
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 ${
-                    !canUse1Month
-                      ? 'bg-slate-950/90 text-slate-400 border-slate-800 hover:border-cyan-500/50 hover:text-cyan-200'
-                      : (currentStyle.resolution || '1080p') === '1080p'
-                      ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-                  }`}
-                >
-                  {!canUse1Month && <Lock className="w-3 h-3 text-cyan-400 shrink-0" />}
-                  <span>1080p Full HD</span>
-                  {!canUse1Month && (
-                    <span className="text-[9px] font-mono text-cyan-300">1M+</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onStyleChange({ ...currentStyle, resolution: '720p' })}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-                    (!canUse1Month || currentStyle.resolution === '720p')
-                      ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-                  }`}
-                >
-                  720p HD
-                </button>
-              </div>
-            </div>
+          {/* Shifted Overlay Option for all other caption modes */}
+          {!isGreenScreenMode && !isMotionExplainerMode && renderForegroundOverlaysPanel()}
 
-            {(() => {
-              const durationSec = Math.max(1, videoMetadata?.duration || 15);
-              const displaySecs = Math.round(durationSec);
-              const isFreeEligible = freeRemaining > 0 && durationSec <= 30.5;
-              const captionCharge = currentStyle.noCaptions || isFreeEligible
-                ? 0
-                : Math.round(durationSec * ratePerSec * 100) / 100;
-              const imageOverlayCount = activeOverlays.filter((ov) => ov.mediaType !== 'video').length;
-              const videoOverlayCount = activeOverlays.filter((ov) => ov.mediaType === 'video').length;
-              const imageOverlayCharge = Math.round(imageOverlayCount * overlayRate * 100) / 100;
-              const videoOverlayCharge = Math.round(videoOverlayCount * videoOverlayRate * 100) / 100;
-              const overlayCharge = Math.round((imageOverlayCharge + videoOverlayCharge) * 100) / 100;
-              const aiExtraCharge = isAiAnimatedMode ? Math.round(aiCaptionRate * 100) / 100 : 0;
-              const sfxCharge = currentStyle.useSoundEffects ? 2.00 : 0;
-              const totalCharge = Math.round((captionCharge + overlayCharge + aiExtraCharge + sfxCharge) * 100) / 100;
-              const hasEnoughCredits = totalCharge <= 0 || userCredits >= totalCharge;
-
-              return (
-                <>
-                  <div
-                    className={`flex flex-col gap-2 px-3.5 py-2.5 rounded-xl border text-xs ${
-                      totalCharge <= 0
-                        ? 'bg-[#00f5d4]/5 border-[#00f5d4]/30'
-                        : hasEnoughCredits
-                        ? 'bg-slate-900/90 border-slate-800'
-                        : 'bg-rose-950/40 border-rose-500/40'
+          {/* Single Export Resolution, Cost Summary & Generate Video Card */}
+          <div className="pt-2">
+            <div className="p-4 rounded-xl bg-slate-900/90 border border-[#00f5d4]/40 shadow-xl space-y-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 text-slate-300">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#00f5d4] animate-pulse"></span>
+                  <span className="font-semibold text-white text-xs">Export Resolution &amp; Render</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!canUse1Month) {
+                        onOpenAccessPass?.();
+                        return;
+                      }
+                      onStyleChange({ ...currentStyle, resolution: '1080p' });
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      !canUse1Month
+                        ? 'bg-slate-950/90 text-slate-400 border-slate-800 hover:border-cyan-500/50 hover:text-cyan-200'
+                        : (currentStyle.resolution || '1080p') === '1080p'
+                        ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-slate-300">
-                        <span className="text-[11px] font-mono text-slate-400">
-                          Duration: <strong className="text-white">{displaySecs}s</strong>
-                        </span>
-                        <span className="text-slate-600">•</span>
-                        {currentStyle.noCaptions ? (
-                          <span className="text-[11px] font-semibold text-slate-400">
-                            Captions Disabled (No Need)
+                    {!canUse1Month && <Lock className="w-3 h-3 text-cyan-400 shrink-0" />}
+                    <span>1080p Full HD</span>
+                    {!canUse1Month && (
+                      <span className="text-[9px] font-mono text-cyan-300">1M+</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStyleChange({ ...currentStyle, resolution: '720p' })}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                      (!canUse1Month || currentStyle.resolution === '720p')
+                        ? 'bg-[#00f5d4]/20 text-[#00f5d4] border-[#00f5d4] shadow-sm'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                    }`}
+                  >
+                    720p HD
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const durationSec = Math.max(1, videoMetadata?.duration || 15);
+                const displaySecs = Math.round(durationSec);
+                const isFreeEligible = freeRemaining > 0 && durationSec <= 30.5;
+                const captionCharge = currentStyle.noCaptions || isFreeEligible
+                  ? 0
+                  : Math.round(durationSec * ratePerSec * 100) / 100;
+                const imageOverlayCount = activeOverlays.filter((ov) => ov.mediaType !== 'video').length;
+                const videoOverlayCount = activeOverlays.filter((ov) => ov.mediaType === 'video').length;
+                const imageOverlayCharge = Math.round(imageOverlayCount * overlayRate * 100) / 100;
+                const videoOverlayCharge = Math.round(videoOverlayCount * videoOverlayRate * 100) / 100;
+                const overlayCharge = Math.round((imageOverlayCharge + videoOverlayCharge) * 100) / 100;
+                const aiExtraCharge = isAiAnimatedMode ? Math.round(aiCaptionRate * 100) / 100 : 0;
+                const sfxCharge = currentStyle.useSoundEffects ? 2.00 : 0;
+                const totalCharge = Math.round((captionCharge + overlayCharge + aiExtraCharge + sfxCharge) * 100) / 100;
+                const hasEnoughCredits = totalCharge <= 0 || userCredits >= totalCharge;
+
+                const isGeneratingBtn =
+                  (isAiAnimatedMode && aiAnalyzing) ||
+                  (isMotionExplainerMode && explainerAnalyzing);
+
+                const btnText =
+                  isAiAnimatedMode && aiAnalyzing
+                    ? 'Analyzing AI Layout...'
+                    : isMotionExplainerMode && explainerAnalyzing
+                    ? 'Building Motion Graphics...'
+                    : isMotionExplainerMode &&
+                      !currentStyle.noCaptions &&
+                      (!currentStyle.motionExplainerPlan ||
+                        currentStyle.motionExplainerPlan.scenes.length === 0)
+                    ? `First Click 'Generate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'}' Above`
+                    : (!canUse1Month || currentStyle.resolution === '720p')
+                    ? 'Generate 720p HD Video'
+                    : 'Generate 1080p Full HD Video';
+
+                return (
+                  <div className="space-y-3">
+                    <div
+                      className={`flex flex-col gap-2 px-3.5 py-2.5 rounded-xl border text-xs ${
+                        totalCharge <= 0
+                          ? 'bg-[#00f5d4]/5 border-[#00f5d4]/30'
+                          : hasEnoughCredits
+                          ? 'bg-slate-950/70 border-slate-800'
+                          : 'bg-rose-950/40 border-rose-500/40'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-slate-300">
+                          <span className="text-[11px] font-mono text-slate-400">
+                            Duration: <strong className="text-white">{displaySecs}s</strong>
                           </span>
-                        ) : isFreeEligible ? (
-                          <span className="text-[11px] font-semibold text-[#00f5d4]">
-                            Free Starter Caption ({freeRemaining}/2 Left)
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-slate-300">
-                            Caption: <strong className="text-white">{captionCharge.toFixed(2)} Credits</strong> ({ratePerSec.toFixed(2)} Credits/sec)
-                          </span>
-                        )}
+                          <span className="text-slate-600">•</span>
+                          {currentStyle.noCaptions ? (
+                            <span className="text-[11px] font-semibold text-slate-400">
+                              Captions Disabled (No Need)
+                            </span>
+                          ) : isFreeEligible ? (
+                            <span className="text-[11px] font-semibold text-[#00f5d4]">
+                              Free Starter Caption ({freeRemaining}/2 Left)
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-300">
+                              Caption: <strong className="text-white">{captionCharge.toFixed(2)} Credits</strong> ({ratePerSec.toFixed(2)} Credits/sec)
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {totalCharge <= 0 ? (
+                            <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold text-[11px] border border-emerald-500/30">
+                              FREE (0.00 Credits)
+                            </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`font-mono font-bold text-[11px] ${
+                                  hasEnoughCredits ? 'text-[#00f5d4]' : 'text-rose-400'
+                                }`}
+                              >
+                                Total: {totalCharge.toFixed(2)} Credits
+                              </span>
+                              {!hasEnoughCredits && onOpenAddCredits && (
+                                <button
+                                  type="button"
+                                  onClick={onOpenAddCredits}
+                                  className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold text-[11px] border border-rose-500/40 cursor-pointer"
+                                >
+                                  Add Credits
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {totalCharge <= 0 ? (
-                          <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold text-[11px] border border-emerald-500/30">
-                            FREE (0.00 Credits)
+                      {isAiAnimatedMode && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-amber-300">
+                            AI Animated Caption ({selectedAiFormat === 'large' ? 'Large' : selectedAiFormat === 'medium' ? 'Medium' : 'Small'}):
                           </span>
-                        ) : (
-                          <>
-                            <span
-                              className={`font-mono font-bold text-[11px] ${
-                                hasEnoughCredits ? 'text-[#00f5d4]' : 'text-rose-400'
-                              }`}
-                            >
-                              Total: {totalCharge.toFixed(2)} Credits
+                          <span className="text-amber-300 font-semibold">
+                            +{aiExtraCharge.toFixed(2)} Credits
+                          </span>
+                        </div>
+                      )}
+
+                      {currentStyle.useSoundEffects && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-amber-300">
+                            Sound Effects (SFX):
+                          </span>
+                          <span className="text-amber-300 font-semibold">
+                            +2.00 Credits
+                          </span>
+                        </div>
+                      )}
+
+                      {currentStyle.autoDynamicZoom && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            Auto Dynamic Zoom (AI):
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                            FREE
+                          </span>
+                        </div>
+                      )}
+
+                      {currentStyle.autoMixEnglish && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            Mix English Words:
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                            FREE
+                          </span>
+                        </div>
+                      )}
+
+                      {currentStyle.autoEmojiPop && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            Auto Emoji Pop (AI):
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                            FREE
+                          </span>
+                        </div>
+                      )}
+
+                      {currentStyle.highlighterMarker && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            Highlighter Marker:
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                            FREE
+                          </span>
+                        </div>
+                      )}
+
+                      {(isEcommerceMode || isPodcastMode) && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            {isEcommerceMode
+                              ? 'Offer Card Mode:'
+                              : 'Podcast Dual-Speaker Mode:'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                            FREE
+                          </span>
+                        </div>
+                      )}
+
+                      {isMotionExplainerMode && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono gap-2">
+                          <span className="text-slate-300">
+                            AI Motion Explainer Storyboard:
+                          </span>
+                          {currentStyle.motionExplainerPlan?.scenes?.length ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                              READY ({currentStyle.motionExplainerPlan.scenes.length} SCENES)
                             </span>
-                            {!hasEnoughCredits && onOpenAddCredits && (
-                              <button
-                                type="button"
-                                onClick={onOpenAddCredits}
-                                className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold text-[11px] border border-rose-500/40 cursor-pointer"
-                              >
-                                Add Credits
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold border border-amber-500/35">
+                              GENERATE FIRST ({explainerBtnCreditText.toUpperCase()})
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {areForegroundOverlaysBypassed && savedActiveOverlays.length > 0 && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-400">
+                            Saved Overlays ({savedActiveOverlays.length}):
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold border border-slate-700">
+                            SKIPPED IN EXPLAINER
+                          </span>
+                        </div>
+                      )}
+
+                      {imageOverlayCount > 0 && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            {imageOverlayCharge <= 0
+                              ? `Image Overlays (${imageOverlayCount}):`
+                              : `Image Overlays (${imageOverlayCount} × ${overlayRate.toFixed(2)} Credits):`}
+                          </span>
+                          {imageOverlayCharge <= 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                              FREE
+                            </span>
+                          ) : (
+                            <span className="text-[#00f5d4] font-semibold">
+                              +{imageOverlayCharge.toFixed(2)} Credits
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {videoOverlayCount > 0 && (
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
+                          <span className="text-slate-300">
+                            {videoOverlayCharge <= 0
+                              ? `Video Overlays (${videoOverlayCount}):`
+                              : `Video Overlays (${videoOverlayCount} × ${videoOverlayRate.toFixed(2)} Credits):`}
+                          </span>
+                          {videoOverlayCharge <= 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                              FREE
+                            </span>
+                          ) : (
+                            <span className="text-[#ff79ba] font-semibold">
+                              +{videoOverlayCharge.toFixed(2)} Credits
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
-                    {isAiAnimatedMode && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-amber-300">
-                          AI Animated Caption ({selectedAiFormat === 'large' ? 'Large' : selectedAiFormat === 'medium' ? 'Medium' : 'Small'}):
-                        </span>
-                        <span className="text-amber-300 font-semibold">
-                          +{aiExtraCharge.toFixed(2)} Credits
-                        </span>
-                      </div>
-                    )}
-
-                    {currentStyle.useSoundEffects && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-amber-300">
-                          Sound Effects (SFX):
-                        </span>
-                        <span className="text-amber-300 font-semibold">
-                          +2.00 Credits
-                        </span>
-                      </div>
-                    )}
-
-                    {currentStyle.autoDynamicZoom && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          Auto Dynamic Zoom (AI):
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                          FREE
-                        </span>
-                      </div>
-                    )}
-
-                    {currentStyle.autoMixEnglish && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          Mix English Words:
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                          FREE
-                        </span>
-                      </div>
-                    )}
-
-                    {currentStyle.autoEmojiPop && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          Auto Emoji Pop (AI):
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                          FREE
-                        </span>
-                      </div>
-                    )}
-
-                    {currentStyle.highlighterMarker && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          Highlighter Marker:
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                          FREE
-                        </span>
-                      </div>
-                    )}
-
-                    {(isEcommerceMode || isPodcastMode) && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          {isEcommerceMode
-                            ? 'Offer Card Mode:'
-                            : 'Podcast Dual-Speaker Mode:'}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                          FREE
-                        </span>
-                      </div>
-                    )}
-
-                    {isMotionExplainerMode && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono gap-2">
-                        <span className="text-slate-300">
-                          AI Motion Explainer Storyboard:
-                        </span>
-                        {currentStyle.motionExplainerPlan?.scenes?.length ? (
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                            READY ({currentStyle.motionExplainerPlan.scenes.length} SCENES)
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold border border-amber-500/35">
-                            GENERATE FIRST ({explainerBtnCreditText.toUpperCase()})
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {areForegroundOverlaysBypassed && savedActiveOverlays.length > 0 && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-400">
-                          Saved Overlays ({savedActiveOverlays.length}):
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold border border-slate-700">
-                          SKIPPED IN EXPLAINER
-                        </span>
-                      </div>
-                    )}
-
-                    {imageOverlayCount > 0 && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          {imageOverlayCharge <= 0
-                            ? `Image Overlays (${imageOverlayCount}):`
-                            : `Image Overlays (${imageOverlayCount} × ${overlayRate.toFixed(2)} Credits):`}
-                        </span>
-                        {imageOverlayCharge <= 0 ? (
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                            FREE
-                          </span>
-                        ) : (
-                          <span className="text-[#00f5d4] font-semibold">
-                            +{imageOverlayCharge.toFixed(2)} Credits
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {videoOverlayCount > 0 && (
-                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/80 font-mono">
-                        <span className="text-slate-300">
-                          {videoOverlayCharge <= 0
-                            ? `Video Overlays (${videoOverlayCount}):`
-                            : `Video Overlays (${videoOverlayCount} × ${videoOverlayRate.toFixed(2)} Credits):`}
-                        </span>
-                        {videoOverlayCharge <= 0 ? (
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                            FREE
-                          </span>
-                        ) : (
-                          <span className="text-[#ff79ba] font-semibold">
-                            +{videoOverlayCharge.toFixed(2)} Credits
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    onClick={() => {
-                      if ((isGreenScreenMode || (isMotionExplainerMode && currentStyle.useGreenScreen)) && draftBgClip) {
-                        showBgBanner('Please click "Done" or "Cancel" on your active background clip selection first.', 'warning');
-                        return;
-                      }
-                      if (
-                        isMotionExplainerMode &&
-                        !currentStyle.noCaptions &&
-                        (!currentStyle.motionExplainerPlan ||
-                          currentStyle.motionExplainerPlan.scenes.length === 0)
-                      ) {
-                        onRequestExplainerPlan?.(true);
-                        return;
-                      }
-                      onStartRender();
-                    }}
-                    disabled={
-                      (isAiAnimatedMode && aiAnalyzing) ||
-                      (isMotionExplainerMode && explainerAnalyzing) ||
-                      (isMotionExplainerMode &&
-                        !currentStyle.noCaptions &&
-                        (!currentStyle.motionExplainerPlan ||
-                          currentStyle.motionExplainerPlan.scenes.length === 0)) ||
-                      ((isGreenScreenMode || (isMotionExplainerMode && currentStyle.useGreenScreen)) && Boolean(draftBgClip))
-                    }
-                    className="w-full py-3.5 px-6 rounded-xl font-bold text-sm bg-gradient-to-r from-[#00f5d4] to-[#00e5ff] hover:brightness-110 disabled:opacity-50 text-slate-950 shadow-lg glow-cyan flex items-center justify-center gap-2 transition-all cursor-pointer"
-                  >
-                    <Video className="w-4 h-4" />
-                    <span>
-                      {isAiAnimatedMode && aiAnalyzing
-                        ? 'Analyzing AI Caption Layout...'
-                        : isMotionExplainerMode && explainerAnalyzing
-                        ? 'Building AI Motion Explainer...'
-                        : isMotionExplainerMode &&
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if ((isGreenScreenMode || (isMotionExplainerMode && currentStyle.useGreenScreen)) && draftBgClip) {
+                          showBgBanner('Please click "Done" or "Cancel" on your active background clip selection first.', 'warning');
+                          return;
+                        }
+                        if (draftOverlay) {
+                          showOvBanner('Please click "Done" or "Cancel" on your active overlay selection first.', 'warning');
+                          return;
+                        }
+                        if (
+                          isMotionExplainerMode &&
                           !currentStyle.noCaptions &&
                           (!currentStyle.motionExplainerPlan ||
                             currentStyle.motionExplainerPlan.scenes.length === 0)
-                        ? `First Click 'Generate ${isClaudeMotionEngine ? 'Motion Graphics' : 'Explainer'} (${explainerBtnCreditText})' Above`
-                        : (!canUse1Month || currentStyle.resolution === '720p')
-                        ? 'Generate 720p HD Subtitled Video'
-                        : 'Generate 1080p Full HD Subtitled Video'}
-                    </span>
-                  </button>
-                </>
-              );
-            })()}
-
+                        ) {
+                          onRequestExplainerPlan?.(true);
+                          return;
+                        }
+                        onStartRender();
+                      }}
+                      disabled={
+                        (isAiAnimatedMode && aiAnalyzing) ||
+                        (isMotionExplainerMode && explainerAnalyzing) ||
+                        ((isGreenScreenMode || (isMotionExplainerMode && currentStyle.useGreenScreen)) && Boolean(draftBgClip)) ||
+                        Boolean(draftOverlay)
+                      }
+                      className="w-full py-3.5 px-6 rounded-xl font-bold text-sm bg-gradient-to-r from-[#00f5d4] to-[#00e5ff] hover:brightness-110 disabled:opacity-50 text-slate-950 shadow-lg glow-cyan flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      {isGeneratingBtn ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Video className="w-4 h-4" />
+                      )}
+                      <span>{btnText}</span>
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
           </div>
         </div>
       </div>
 
-      {/* 96 Built-in PNG Icon Swapper Modal */}
+      {/* Built-in Icon Swapper Modal */}
       {iconPickerTarget && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border border-[#00f5d4]/40 shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
@@ -7926,6 +9824,30 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   No matching icons found. Try another keyword or upload a custom PNG logo.
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Overlay Compression / Upload Processing Notification Modal (Blocking UI) */}
+      {(isCompressingOverlay || isUploadingVideoOverlay) && (
+        <div className="fixed inset-0 z-[999999] bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-in fade-in duration-200 select-none">
+          <div className="max-w-sm w-full bg-[#0e1422] border border-[#00f5d4]/40 rounded-3xl p-8 shadow-[0_0_50px_rgba(0,245,212,0.2)] flex flex-col items-center text-center space-y-4">
+            <div className="relative">
+              <div className="w-16 h-16 rounded-2xl bg-[#00f5d4]/10 border border-[#00f5d4]/40 flex items-center justify-center text-[#00f5d4] shadow-[0_0_25px_rgba(0,245,212,0.3)] animate-pulse">
+                <Loader2 className="w-8 h-8 animate-spin text-[#00f5d4]" />
+              </div>
+              <div className="absolute inset-0 rounded-2xl border border-[#00f5d4]/30 animate-ping opacity-25" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-bold text-white tracking-wide font-sans">
+                Processing
+              </h3>
+            </div>
+
+            <div className="w-full bg-slate-900 rounded-full h-1.5 overflow-hidden border border-slate-800">
+              <div className="h-full bg-gradient-to-r from-[#00f5d4] to-cyan-400 animate-pulse rounded-full w-3/4" />
             </div>
           </div>
         </div>

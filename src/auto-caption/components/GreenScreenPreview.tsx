@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ImageOverlayItem, PreviewOverlayThumbItem, SubtitleStyle, WordItem } from '../types';
 import { groupGreenScreenWords } from '../utils/wordSplitter';
 import { DualScriptText } from './DualScriptText';
-import { PreviewOverlayLayer } from './PreviewOverlayLayer';
+import { PreviewOverlayLayer, OverlayTransformPatch } from './PreviewOverlayLayer';
 
 interface GreenScreenPreviewProps {
   sampleWords: WordItem[];
@@ -11,9 +11,14 @@ interface GreenScreenPreviewProps {
   aspectType: '9:16' | '16:9' | '1:1' | '4:5';
   videoUrl?: string;
   greenScreenBgClips?: ImageOverlayItem[];
+  bgOverlayItems?: PreviewOverlayThumbItem[];
   foregroundOverlays?: PreviewOverlayThumbItem[];
+  onBgTransformChange?: (id: string, patch: OverlayTransformPatch) => void;
+  onOverlayTransformChange?: (id: string, patch: OverlayTransformPatch) => void;
   currentTime?: number;
+  isPlaying?: boolean;
   onStyleChange?: (newStyle: SubtitleStyle) => void;
+  onPausePreview?: () => void;
 }
 
 function darkenHex(hex: string, factor: number): string {
@@ -33,16 +38,23 @@ function darkenHex(hex: string, factor: number): string {
     .padStart(2, '0')}`;
 }
 
+const EMPTY_BG_CLIPS: ImageOverlayItem[] = [];
+
 export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
   sampleWords,
   activeWordIndex,
   style,
   aspectType,
   videoUrl,
-  greenScreenBgClips = [],
+  greenScreenBgClips = EMPTY_BG_CLIPS,
+  bgOverlayItems,
   foregroundOverlays,
+  onBgTransformChange,
+  onOverlayTransformChange,
   currentTime = 0,
+  isPlaying = false,
   onStyleChange,
+  onPausePreview,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -69,28 +81,76 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
     centerClientX: number;
     centerClientY: number;
     initDist: number;
+    lastOffX: number;
+    lastOffY: number;
+    lastScale: number;
   } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingStylePatchRef = useRef<Partial<SubtitleStyle> | null>(null);
+  const latestStyleRef = useRef(style);
+  latestStyleRef.current = style;
+  const onStyleChangeRef = useRef(onStyleChange);
+  onStyleChangeRef.current = onStyleChange;
+
+  const flushPendingStylePatch = () => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    const patch = pendingStylePatchRef.current;
+    if (patch && onStyleChangeRef.current) {
+      pendingStylePatchRef.current = null;
+      const next = { ...latestStyleRef.current, ...patch };
+      latestStyleRef.current = next;
+      onStyleChangeRef.current(next);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingStylePatchRef.current = null;
+      dragStartRef.current = null;
+    };
+  }, []);
 
   // Monitor rendered thumbnail dimensions to accurately translate video pixel offsets
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let rafId = 0;
     const updateSize = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) {
-        setContainerSize({ width: el.clientWidth, height: el.clientHeight });
-      }
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const width = el.clientWidth;
+        const height = el.clientHeight;
+        if (width > 0 && height > 0) {
+          setContainerSize((prev) =>
+            Math.abs(prev.width - width) <= 1 && Math.abs(prev.height - height) <= 1
+              ? prev
+              : { width, height }
+          );
+        }
+      });
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   // Extract a single representative frame once per videoUrl
   useEffect(() => {
     let cancelled = false;
     rawFrameRef.current = null;
-    setHasKeyedPresenter(false);
+    setHasKeyedPresenter((prev) => (prev ? false : prev));
 
     if (!videoUrl) return;
 
@@ -152,7 +212,7 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
         ];
 
         rawFrameRef.current = { imageData: imgData, width: cw, height: ch, cornerRgb };
-        setHasKeyedPresenter(true);
+        setHasKeyedPresenter((prev) => (prev ? prev : true));
       } catch {
         // Fallback silently to studio silhouette if cross-origin prevents pixel access
       }
@@ -327,11 +387,12 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
   const [pulsePhase, setPulsePhase] = useState(0);
 
   useEffect(() => {
+    if (!isPlaying) return;
     const timer = setInterval(() => {
       setPulsePhase((p) => (p + 1) % 2);
     }, 520);
     return () => clearInterval(timer);
-  }, []);
+  }, [isPlaying]);
 
   // Compute live thumbnail translate coordinates from 1080p video space
   const baseW = aspectType === '16:9' ? 1920 : 1080;
@@ -355,6 +416,7 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
 
   // Direct drag & corner-resize handlers on thumbnail
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    onPausePreview?.();
     if (!onStyleChange) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -372,11 +434,15 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
       centerClientX: e.clientX,
       centerClientY: e.clientY,
       initDist: 1,
+      lastOffX: rawOffX,
+      lastOffY: rawOffY,
+      lastScale: fgScale,
     };
     setIsDragging(true);
   };
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    onPausePreview?.();
     if (!onStyleChange) return;
     e.stopPropagation();
     e.preventDefault();
@@ -407,8 +473,27 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
       centerClientX,
       centerClientY,
       initDist,
+      lastOffX: rawOffX,
+      lastOffY: rawOffY,
+      lastScale: fgScale,
     };
     setIsDragging(true);
+  };
+
+  const scheduleStylePatch = (patch: Partial<SubtitleStyle>) => {
+    pendingStylePatchRef.current = patch;
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const p = pendingStylePatchRef.current;
+        if (p && onStyleChangeRef.current) {
+          pendingStylePatchRef.current = null;
+          const next = { ...latestStyleRef.current, ...p };
+          latestStyleRef.current = next;
+          onStyleChangeRef.current(next);
+        }
+      });
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
@@ -421,10 +506,9 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
         0.35,
         Math.min(2.2, Number((d.initialScale * (curDist / d.initDist)).toFixed(2)))
       );
-      onStyleChange({
-        ...style,
-        greenScreenScale: nextScale,
-      });
+      if (nextScale === d.lastScale) return;
+      d.lastScale = nextScale;
+      scheduleStylePatch({ greenScreenScale: nextScale });
       return;
     }
 
@@ -436,9 +520,11 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
 
     const nextX = Math.max(-800, Math.min(800, d.initialOffX + deltaX));
     const nextY = Math.max(-600, Math.min(600, d.initialOffY + deltaY));
+    if (nextX === d.lastOffX && nextY === d.lastOffY) return;
+    d.lastOffX = nextX;
+    d.lastOffY = nextY;
 
-    onStyleChange({
-      ...style,
+    scheduleStylePatch({
       greenScreenOffsetX: nextX,
       greenScreenOffsetY: nextY,
     });
@@ -446,6 +532,7 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
 
   const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
     if (isDragging) {
+      flushPendingStylePatch();
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {
@@ -467,10 +554,7 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
     }
   };
 
-  const activeBgClip = useMemo(() => {
-    if (!activeWordId || greenScreenBgClips.length === 0) return null;
-    return greenScreenBgClips.find((c) => c.wordIds.includes(activeWordId)) || null;
-  }, [activeWordId, greenScreenBgClips]);
+  void greenScreenBgClips;
 
   const bgBlurPct =
     bgType === 'image' && style.greenScreenBgImage
@@ -498,6 +582,7 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
   return (
     <div
       ref={containerRef}
+      onClick={() => onPausePreview?.()}
       className="relative w-full h-full flex-1 flex flex-col justify-between overflow-hidden rounded-xl select-none"
     >
       {/* Layer 1A: Studio Background (isolated so custom image blur never affects text or presenter) */}
@@ -506,16 +591,15 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
         style={backgroundStyle}
       />
 
-      {/* Layer 1B: Active Timestamp Background Clip (behind 3D text & presenter) */}
-      {activeBgClip && (activeBgClip.previewThumbUrl || activeBgClip.dataUrl) && (
-        <img
-          src={activeBgClip.previewThumbUrl || activeBgClip.dataUrl}
-          alt=""
-          decoding="async"
-          draggable={false}
-          className="absolute inset-0 w-full h-full object-cover z-[1] pointer-events-none select-none transition-opacity duration-200"
-        />
-      )}
+      {/* Layer 1B: Active Timestamp Background Clip (Natural Aspect Ratio — No Forced Zoom/Crop) */}
+      <PreviewOverlayLayer
+        overlays={bgOverlayItems}
+        currentTime={currentTime}
+        aspectType={aspectType}
+        zIndexClass="z-[1]"
+        variant="bg"
+        renderMode="media"
+      />
 
       {/* Layer 2: Behind-Person Huge 3D Animated Lighting Text */}
       <div
@@ -626,12 +710,28 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
         </div>
       )}
 
-      {/* Layer 3B: Foreground Overlay Static Thumbnails (~3-4 KB) */}
+      {/* Layer 3B: Interactive Border, Drag & Resize Controls for Active BG Clip */}
+      <PreviewOverlayLayer
+        overlays={bgOverlayItems}
+        currentTime={currentTime}
+        aspectType={aspectType}
+        zIndexClass="z-[24]"
+        variant="bg"
+        renderMode="controls"
+        onTransformChange={onBgTransformChange}
+        onInteractionStart={onPausePreview}
+      />
+
+      {/* Layer 3C: Foreground Overlay Static Thumbnails (~5-6 KB) with Interactive Border, Drag & Resize */}
       <PreviewOverlayLayer
         overlays={foregroundOverlays}
         currentTime={currentTime}
         aspectType={aspectType}
-        zIndexClass="z-[22]"
+        zIndexClass="z-[26]"
+        variant="overlay"
+        renderMode="full"
+        onTransformChange={onOverlayTransformChange}
+        onInteractionStart={onPausePreview}
       />
 
       {/* Interactive 4-Corner Presenter Resize Handles (clamped inside preview so corners always stay grabbable) */}
@@ -651,8 +751,8 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
 
           const visLeft = Math.max(6, Math.min(containerSize.width - 30, anchorX - curW / 2));
           const visRight = Math.min(containerSize.width - 6, Math.max(visLeft + 24, anchorX + curW / 2));
-          const visTop = Math.max(6, Math.min(containerSize.height - 34, anchorY - curH));
-          const visBottom = Math.min(containerSize.height - 30, Math.max(visTop + 24, anchorY));
+          const visTop = Math.max(6, Math.min(containerSize.height - 30, anchorY - curH));
+          const visBottom = Math.min(containerSize.height - 6, Math.max(visTop + 24, anchorY));
           const boxW = Math.max(24, visRight - visLeft);
           const boxH = Math.max(24, visBottom - visTop);
 
@@ -697,42 +797,6 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
           );
         })()}
 
-      {/* Subtle corner badge with word rule & reset */}
-      <div className="relative z-30 mt-auto flex items-center justify-between px-2.5 py-1.5 bg-slate-950/80 border-t border-white/10 text-[9px] font-mono text-slate-300">
-        <div className="flex items-center gap-1.5 min-w-0 truncate">
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shrink-0" />
-          <span className="truncate">
-            {activeBgClip
-              ? `BG ${activeBgClip.mediaType === 'video' ? 'Video' : 'Image'} Active`
-              : 'Behind Person · 3D Lit'}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {(rawOffX !== 0 || rawOffY !== 0 || fgScale !== 1.0 || xPct !== 50 || yPct !== 36) && onStyleChange && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onStyleChange({
-                  ...style,
-                  greenScreenScale: 1.0,
-                  greenScreenOffsetX: 0,
-                  greenScreenOffsetY: 0,
-                  greenScreenTextXPercent: 50,
-                  greenScreenYPercent: 36,
-                });
-              }}
-              className="text-amber-300 hover:text-amber-200 underline cursor-pointer"
-              title="Reset Video & Text Positions"
-            >
-              Reset Pos
-            </button>
-          )}
-          <span className="text-[#00f5d4] font-semibold">
-            {activeGroup.length} Words • {sliderSize}px
-          </span>
-        </div>
-      </div>
     </div>
   );
 };

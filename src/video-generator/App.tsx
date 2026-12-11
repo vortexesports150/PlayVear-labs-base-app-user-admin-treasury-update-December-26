@@ -158,25 +158,36 @@ export default function VideoGeneratorScreen({
 
   // Listen to cross-tab / auth updates to keep user synced
   useEffect(() => {
+    const isSameUser = (a: UserProfile | null, b: UserProfile | null) =>
+      a === b ||
+      (Boolean(a && b) &&
+        a!.id === b!.id &&
+        a!.email === b!.email &&
+        a!.name === b!.name &&
+        a!.photoUrl === b!.photoUrl &&
+        a!.provider === b!.provider);
+
     const handleSyncAuth = () => {
       try {
         const googleUserStr = localStorage.getItem('playvear_google_user');
         if (googleUserStr) {
           const gu = JSON.parse(googleUserStr);
           if (gu && gu.email) {
-            setCurrentUser({
+            const nextUser: UserProfile = {
               id: gu.uid || 'google_user',
               name: gu.name || gu.displayName || gu.email.split('@')[0],
               email: gu.email,
               photoUrl: gu.avatar || gu.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
               provider: 'google',
               signedInAt: new Date().toISOString(),
-            });
+            };
+            setCurrentUser((prev) => (isSameUser(prev, nextUser) ? prev : nextUser));
             return;
           }
         }
         const saved = localStorage.getItem('playvear_current_user');
-        setCurrentUser(saved ? JSON.parse(saved) : null);
+        const parsed: UserProfile | null = saved ? JSON.parse(saved) : null;
+        setCurrentUser((prev) => (isSameUser(prev, parsed) ? prev : parsed));
       } catch {}
     };
 
@@ -204,7 +215,9 @@ export default function VideoGeneratorScreen({
 
   // Sync generated videos whenever currentUser changes (strictly from localStorage, no online server storage)
   useEffect(() => {
-    const key = getStorageKey(currentUser);
+    const key = currentUser?.email
+      ? `playvear_generated_videos_${currentUser.email.toLowerCase()}`
+      : 'playvear_generated_videos_guest';
     let localItems: GenerationHistoryItem[] = [];
     try {
       const saved = localStorage.getItem(key);
@@ -213,7 +226,7 @@ export default function VideoGeneratorScreen({
       console.warn('Failed to load user videos from localStorage:', e);
     }
     setGeneratedVideos(localItems);
-  }, [currentUser]);
+  }, [currentUser?.id, currentUser?.email]);
 
   const handleSignIn = (user: UserProfile) => {
     setCurrentUser(user);
@@ -278,6 +291,8 @@ export default function VideoGeneratorScreen({
       return [];
     }
   });
+  const attachedReferenceImagesRef = useRef<string[]>(attachedReferenceImages);
+  attachedReferenceImagesRef.current = attachedReferenceImages;
   // Preserves hidden Multi-Scene photos when switching 768p -> 1080p/2K so switching back restores them!
   const [savedMultiSceneImages, setSavedMultiSceneImages] = useState<string[]>([]);
   const [sceneMode, setSceneMode] = useState<AvatarSceneMode>('multi_scene');
@@ -384,15 +399,16 @@ export default function VideoGeneratorScreen({
 
   // Sync user's biometric verified face profile + verified ImgBB avatar certificates
   useEffect(() => {
-    if (!currentUser?.id) {
+    const uid = currentUser?.id;
+    if (!uid) {
       setVerifiedFace(null);
       setVerifiedAvatarCerts({});
       return;
     }
-    getUserVerifiedFace(currentUser.id).then((face) => {
+    getUserVerifiedFace(uid).then((face) => {
       setVerifiedFace(face);
     });
-    getUserVerifiedAvatars(currentUser.id)
+    getUserVerifiedAvatars(uid)
       .then((avatars) => {
         applyCloudVerifiedAvatars(avatars);
       })
@@ -400,7 +416,7 @@ export default function VideoGeneratorScreen({
 
     const onFaceChanged = (ev: Event) => {
       const detail = (ev as CustomEvent<{ userId?: string; face?: VerifiedFaceData | null }>).detail;
-      if (detail?.userId === currentUser.id) {
+      if (detail?.userId === uid) {
         setVerifiedFace(detail.face ?? null);
       }
     };
@@ -408,14 +424,14 @@ export default function VideoGeneratorScreen({
       const detail = (
         ev as CustomEvent<{ userId?: string; avatars?: UserVerifiedAvatarsData | null }>
       ).detail;
-      if (detail?.userId === currentUser.id) {
+      if (detail?.userId === uid) {
         applyCloudVerifiedAvatars(detail.avatars ?? null);
       }
     };
     window.addEventListener(VERIFIED_FACE_EVENT, onFaceChanged);
     window.addEventListener(VERIFIED_AVATARS_EVENT, onAvatarsChanged);
     const handleOpenBiometric = () => {
-      if (!currentUser) {
+      if (!uid) {
         setIsAuthModalOpen(true);
         return;
       }
@@ -427,7 +443,7 @@ export default function VideoGeneratorScreen({
       window.removeEventListener(VERIFIED_AVATARS_EVENT, onAvatarsChanged);
       window.removeEventListener('open-biometric-modal', handleOpenBiometric);
     };
-  }, [currentUser]);
+  }, [currentUser?.id]);
 
 
   // Recording State
@@ -573,14 +589,14 @@ export default function VideoGeneratorScreen({
       }
       return;
     }
-    setAttachedReferenceImages((prev) => {
-      if (prev.length <= maxScenes) return prev;
-      const trimmed = prev.slice(0, maxScenes);
+    if (attachedReferenceImagesRef.current.length > maxScenes) {
+      const trimmed = attachedReferenceImagesRef.current.slice(0, maxScenes);
+      attachedReferenceImagesRef.current = trimmed;
+      setAttachedReferenceImages(trimmed);
       setAttachedImageName(
         trimmed.length > 1 ? `Multi Scene (${trimmed.length} Scenes)` : 'Custom Photo'
       );
-      return trimmed;
-    });
+    }
   }, [audioDuration, sceneMode, isTurboMode]);
 
   // Dynamic Default Prompt Logic using HeyGen's basic prompt for the active scene/tier mode
@@ -1195,7 +1211,7 @@ export default function VideoGeneratorScreen({
 
   useEffect(() => {
     if (typeof parentUserCredit === 'number') {
-      setUserCredit(parentUserCredit);
+      setUserCredit((prev) => (prev === parentUserCredit ? prev : parentUserCredit));
     }
   }, [parentUserCredit]);
 
@@ -1284,7 +1300,7 @@ export default function VideoGeneratorScreen({
       window.removeEventListener(CREDITS_SYNCED_EVENT, handleCreditsSyncedEvent);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [currentUser?.id, firebaseAuthUid, parentUserCredit]);
+  }, [currentUser?.id, firebaseAuthUid]);
 
   // Pricing Settings for estimation
   const [pricingSettings, setPricingSettings] = useState<{ heygenRate: number; heygen1080pRate: number; heygen2kRate: number; v4CharRate: number }>({

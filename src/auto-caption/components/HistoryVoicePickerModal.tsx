@@ -59,16 +59,19 @@ export const HistoryVoicePickerModal: React.FC<HistoryVoicePickerModalProps> = (
   onCancel,
 }) => {
   const [videoMode, setVideoMode] = useState<HistoryVoicePickMode>('use_saved_srt');
+  const voicesRef = React.useRef(voices);
+  voicesRef.current = voices;
 
   useBackButton(isOpen, onCancel, 35);
 
   useEffect(() => {
     if (!isOpen) return;
 
+    const currentVoices = voicesRef.current;
     if (isAudioFile) {
       setVideoMode('use_saved_srt');
-    } else if (detectedDuration > 0 && voices.length > 0) {
-      const hasUncutMatch = voices.some((v) => {
+    } else if (detectedDuration > 0 && currentVoices.length > 0) {
+      const hasUncutMatch = currentVoices.some((v) => {
         const dur = resolveVoiceDurationSec(v);
         return dur > 0 && Math.abs(dur - detectedDuration) <= 1.0;
       });
@@ -76,7 +79,7 @@ export const HistoryVoicePickerModal: React.FC<HistoryVoicePickerModalProps> = (
     } else {
       setVideoMode('use_saved_srt');
     }
-  }, [isOpen, isAudioFile, detectedDuration, voices]);
+  }, [isOpen, isAudioFile, detectedDuration]);
 
   const sortedVoices = useMemo(() => {
     return [...voices]

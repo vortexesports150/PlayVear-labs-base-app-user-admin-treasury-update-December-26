@@ -755,7 +755,7 @@ function computeBaseMotionExplainerSceneLayout(
     const hasLabel = Boolean(
       heroSlot.label &&
         heroSlot.label.trim() &&
-        heroSlot.label.trim() !== scene.title.trim()
+        heroSlot.label.trim() !== (scene.title || '').trim()
     );
     const hasExtraChips = subChipSlots.length > 0;
     const footerChipH = hasExtraChips ? clamp(Math.round(40 * scaleUnit), 54, Math.min(126, Math.round(bodyH * 0.26))) : 0;

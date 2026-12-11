@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { WordItem, SubtitleStyle } from '../types';
 import { DualScriptText } from './DualScriptText';
 
@@ -24,29 +24,35 @@ export const TireRingPreview: React.FC<TireRingPreviewProps> = ({
   isPlaying,
 }) => {
   const [phaseDeg, setPhaseDeg] = useState(0);
-  const [wordProgress, setWordProgress] = useState(0.5);
-
-  useEffect(() => {
-    setWordProgress(0);
-  }, [activeWordIndex]);
+  const [animWordProgress, setAnimWordProgress] = useState(1);
+  const activeWordIndexRef = useRef(activeWordIndex);
+  activeWordIndexRef.current = activeWordIndex;
 
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
     let lastTime = performance.now();
+    let lastSeenWordIdx = activeWordIndexRef.current;
 
     const tick = (now: number) => {
       const dt = (now - lastTime) / 1000;
       lastTime = now;
       // Rotate 60 deg/sec Left -> Right across front ring face
       setPhaseDeg((prev) => (prev + dt * 60) % 360);
-      setWordProgress((prev) => Math.min(1, prev + dt / 0.45));
+      if (activeWordIndexRef.current !== lastSeenWordIdx) {
+        lastSeenWordIdx = activeWordIndexRef.current;
+        setAnimWordProgress(0);
+      } else {
+        setAnimWordProgress((prev) => (prev >= 1 ? prev : Math.min(1, prev + dt / 0.45)));
+      }
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying]);
+
+  const wordProgress = isPlaying ? animWordProgress : 1;
 
   const ringColor = style.ringColor || '#00f5d4';
   const textColor = style.activeColor || '#00f5d4';

@@ -259,7 +259,10 @@ export async function renderSubtitledVideo(
             img.naturalWidth || ov.width || 720,
             img.naturalHeight || ov.height || 720,
             ov.size,
-            ov.position
+            ov.position,
+            ov.customX,
+            ov.customY,
+            ov.customScale
           );
           loadedOverlays.push({
             img,

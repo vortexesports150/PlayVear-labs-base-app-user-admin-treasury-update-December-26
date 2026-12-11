@@ -160,6 +160,9 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     };
   }, []);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   // Listen to Escape key or custom back event to close modal / clear confirm
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -171,7 +174,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
         } else if (showClearConfirmModal) {
           setShowClearConfirmModal(false);
         } else if (isOpen) {
-          onClose();
+          onCloseRef.current();
         }
       }
     };
@@ -186,7 +189,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('close-clear-confirm-modal', handleCloseConfirmEvent);
     };
-  }, [isOpen, onClose, showClearConfirmModal, previewVideoItem, activeTagModalItem]);
+  }, [isOpen, showClearConfirmModal, previewVideoItem, activeTagModalItem]);
 
   if (!isOpen) return null;
 

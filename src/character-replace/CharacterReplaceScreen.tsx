@@ -82,6 +82,10 @@ export default function CharacterReplaceScreen({
   kling1080pRate = 26.4
 }: CharacterReplaceScreenProps = {}) {
   const effectiveTierRank = typeof accessPassTierRank === 'number' ? accessPassTierRank : hasActiveAccessPass ? 3 : 0;
+  const googleUserUid = googleUser?.uid ?? null;
+  const onOpenAuthModalRef = useRef(onOpenAuthModal);
+  onOpenAuthModalRef.current = onOpenAuthModal;
+  const characterSlotsRef = useRef<CharacterAngleSlot[]>([]);
   // Modals triggered strictly by '+' button
   const [isCharacterModalOpen, setIsCharacterModalOpen] = useState(false);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
@@ -94,53 +98,54 @@ export default function CharacterReplaceScreen({
 
   // Sync user's verified face profile + verified Character Replace avatar certificates
   useEffect(() => {
-    if (!googleUser?.uid) {
+    if (!googleUserUid) {
       setVerifiedFace(null);
       return;
     }
 
     const applyCloudCrAvatars = (avatars: UserVerifiedCharacterReplaceAvatarsData | null) => {
+      const prev = characterSlotsRef.current;
       if (!avatars) {
-        setCharacterSlots((prev) => {
+        if (prev.some((s) => Boolean(s.token))) {
           const stripped = prev.map((s) =>
             s.token ? { ...s, token: undefined, verifiedAt: undefined } : s
           );
-          return stripped;
-        });
+          characterSlotsRef.current = stripped;
+          setCharacterSlots(stripped);
+        }
         return;
       }
       const cloudList = [avatars.slot1, avatars.slot2, avatars.slot3, avatars.slot4];
       const hasAnyCloud = cloudList.some((c) => Boolean(c?.url?.startsWith('https://') && c?.token));
       if (!hasAnyCloud) return;
 
-      setCharacterSlots((prev) => {
-        const hasLocalCustom = prev.some(
-          (s) => s.url && !SAMPLE_CHARACTER_SLOTS.some((d) => d.url === s.url)
-        );
-        const next = prev.map((s, idx) => {
-          const cloud = cloudList[idx];
-          if (cloud?.url?.startsWith('https://') && cloud?.token) {
-            return {
-              ...s,
-              url: cloud.url,
-              token: cloud.token,
-              verifiedAt: cloud.verifiedAt,
-            };
-          }
-          return hasLocalCustom
-            ? s
-            : { ...s, url: null, token: undefined, verifiedAt: undefined };
-        });
-        saveCustomSlots(next);
-        setCustomSlots(next);
-        return next;
+      const hasLocalCustom = prev.some(
+        (s) => s.url && !SAMPLE_CHARACTER_SLOTS.some((d) => d.url === s.url)
+      );
+      const next = prev.map((s, idx) => {
+        const cloud = cloudList[idx];
+        if (cloud?.url?.startsWith('https://') && cloud?.token) {
+          return {
+            ...s,
+            url: cloud.url,
+            token: cloud.token,
+            verifiedAt: cloud.verifiedAt,
+          };
+        }
+        return hasLocalCustom
+          ? s
+          : { ...s, url: null, token: undefined, verifiedAt: undefined };
       });
+      characterSlotsRef.current = next;
+      saveCustomSlots(next);
+      setCharacterSlots(next);
+      setCustomSlots(next);
     };
 
-    getUserVerifiedFace(googleUser.uid).then((face) => {
+    getUserVerifiedFace(googleUserUid).then((face) => {
       setVerifiedFace(face);
     });
-    getUserVerifiedCharacterReplaceAvatars(googleUser.uid)
+    getUserVerifiedCharacterReplaceAvatars(googleUserUid)
       .then((avatars) => {
         applyCloudCrAvatars(avatars);
       })
@@ -148,7 +153,7 @@ export default function CharacterReplaceScreen({
 
     const onFaceChanged = (ev: Event) => {
       const detail = (ev as CustomEvent<{ userId?: string; face?: VerifiedFaceData | null }>).detail;
-      if (detail?.userId === googleUser.uid) {
+      if (detail?.userId === googleUserUid) {
         setVerifiedFace(detail.face ?? null);
       }
     };
@@ -156,15 +161,15 @@ export default function CharacterReplaceScreen({
       const detail = (
         ev as CustomEvent<{ userId?: string; avatars?: UserVerifiedCharacterReplaceAvatarsData | null }>
       ).detail;
-      if (detail?.userId === googleUser.uid) {
+      if (detail?.userId === googleUserUid) {
         applyCloudCrAvatars(detail.avatars ?? null);
       }
     };
     window.addEventListener(VERIFIED_FACE_EVENT, onFaceChanged);
     window.addEventListener(VERIFIED_CR_AVATARS_EVENT, onCrAvatarsChanged);
     const handleOpenBiometric = () => {
-      if (!googleUser) {
-        onOpenAuthModal?.();
+      if (!googleUserUid) {
+        onOpenAuthModalRef.current?.();
         return;
       }
       setIsBiometricModalOpen(true);
@@ -175,7 +180,7 @@ export default function CharacterReplaceScreen({
       window.removeEventListener(VERIFIED_CR_AVATARS_EVENT, onCrAvatarsChanged);
       window.removeEventListener('open-biometric-modal', handleOpenBiometric);
     };
-  }, [googleUser]);
+  }, [googleUserUid]);
 
   const settledJobsRef = useRef<Set<string>>(new Set());
 
@@ -200,6 +205,7 @@ export default function CharacterReplaceScreen({
     const saved = loadSavedCustomSlots();
     return saved || SAMPLE_CHARACTER_SLOTS;
   });
+  characterSlotsRef.current = characterSlots;
   const [isCharacterAttached, setIsCharacterAttached] = useState<boolean>(true);
   const [customSlots, setCustomSlots] = useState<CharacterAngleSlot[] | null>(() => {
     return loadSavedCustomSlots();
@@ -237,6 +243,7 @@ export default function CharacterReplaceScreen({
 
   // When slots change in CharacterModal
   const handleSlotsChange = (newSlots: CharacterAngleSlot[]) => {
+    characterSlotsRef.current = newSlots;
     setCharacterSlots(newSlots);
     setIsCharacterAttached(true);
 
@@ -266,9 +273,11 @@ export default function CharacterReplaceScreen({
     setIsCharacterAttached(true);
     const saved = customSlots || loadSavedCustomSlots();
     if (saved && saved.some((s) => Boolean(s.url))) {
+      characterSlotsRef.current = saved;
       setCharacterSlots(saved);
       setCustomSlots(saved);
     } else {
+      characterSlotsRef.current = SAMPLE_CHARACTER_SLOTS;
       setCharacterSlots(SAMPLE_CHARACTER_SLOTS);
     }
     setIsCharacterModalOpen(true);
@@ -285,9 +294,11 @@ export default function CharacterReplaceScreen({
     let isCancelled = false;
     const savedLocalSlots = loadSavedCustomSlots();
     if (savedLocalSlots && savedLocalSlots.some((s) => Boolean(s.url))) {
+      characterSlotsRef.current = savedLocalSlots;
       setCustomSlots(savedLocalSlots);
       setCharacterSlots(savedLocalSlots);
     } else {
+      characterSlotsRef.current = SAMPLE_CHARACTER_SLOTS;
       setCustomSlots(null);
       setCharacterSlots(SAMPLE_CHARACTER_SLOTS);
     }
@@ -300,11 +311,11 @@ export default function CharacterReplaceScreen({
     loadSlotsFromIDB().then((idbSlots) => {
       if (isCancelled) return;
       if (idbSlots && idbSlots.some((s) => Boolean(s.url))) {
-        setCharacterSlots((prev) => {
-          if (prev.some((s) => isCrSlotCertified(s))) return prev;
+        if (!characterSlotsRef.current.some((s) => isCrSlotCertified(s))) {
+          characterSlotsRef.current = idbSlots;
+          setCharacterSlots(idbSlots);
           setCustomSlots(idbSlots);
-          return idbSlots;
-        });
+        }
       }
     });
     // Check IndexedDB for saved custom video gallery list
@@ -1125,16 +1136,15 @@ async function postJsonViaXHR<T = any>(
         onOpenAccessPass?.();
       }
       if (error?.status === 403 && error?.errorCode === 'BIOMETRIC_VERIFICATION_REQUIRED') {
-        setCharacterSlots((prev) => {
-          const cleaned = prev.map((s) =>
-            s.url && customCandidateImages.includes(s.url)
-              ? { ...s, token: undefined, verifiedAt: undefined }
-              : s
-          );
-          saveCustomSlots(cleaned);
-          setCustomSlots(cleaned);
-          return cleaned;
-        });
+        const cleaned = characterSlotsRef.current.map((s) =>
+          s.url && customCandidateImages.includes(s.url)
+            ? { ...s, token: undefined, verifiedAt: undefined }
+            : s
+        );
+        characterSlotsRef.current = cleaned;
+        saveCustomSlots(cleaned);
+        setCharacterSlots(cleaned);
+        setCustomSlots(cleaned);
       }
       setCurrentJob((prev) => ({
         jobId: prev?.jobId || `err-${Date.now()}`,

@@ -9,9 +9,11 @@ import {
   MotionExplainerPresenterAnim,
   MotionExplainerScene,
   MotionExplainerTheme,
+  PreviewOverlayThumbItem,
   SubtitleStyle,
   WordItem,
 } from '../types';
+import { PreviewOverlayLayer, OverlayTransformPatch } from './PreviewOverlayLayer';
 import { MOTION_EXPLAINER_THEMES } from '../constants';
 import { getExplainerIconUrl } from '../motionExplainerCatalog';
 import {
@@ -43,7 +45,10 @@ interface MotionExplainerPreviewProps {
   aspectType: '9:16' | '16:9' | '1:1' | '4:5';
   duration: number;
   videoUrl?: string;
+  videoThumbUrl?: string | null;
   greenScreenBgClips?: ImageOverlayItem[];
+  bgOverlayItems?: PreviewOverlayThumbItem[];
+  onBgTransformChange?: (id: string, patch: OverlayTransformPatch) => void;
   isPlaying: boolean;
   isAnalyzing?: boolean;
   analyzeError?: string | null;
@@ -56,6 +61,7 @@ interface MotionExplainerPreviewProps {
   isClaudeMode?: boolean;
   onToggleClaudeMode?: (enabled: boolean) => void;
   onUploadSlotImage?: (sceneIndex: number, slotIndex: number, file: File) => void;
+  onPausePreview?: () => void;
 }
 
 const PREVIEW_IMPORTANT_REGEX =
@@ -407,6 +413,8 @@ const CodedSceneFrame: React.FC<CodedSceneFrameProps> = ({
   );
 };
 
+const EMPTY_BG_CLIPS: ImageOverlayItem[] = [];
+
 export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   plan,
   words,
@@ -418,7 +426,10 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   aspectType,
   duration,
   videoUrl,
-  greenScreenBgClips = [],
+  videoThumbUrl = null,
+  greenScreenBgClips = EMPTY_BG_CLIPS,
+  bgOverlayItems,
+  onBgTransformChange,
   isPlaying,
   isAnalyzing = false,
   analyzeError = null,
@@ -431,6 +442,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   isClaudeMode = true,
   onToggleClaudeMode,
   onUploadSlotImage,
+  onPausePreview,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const rawFrameRef = useRef<{
@@ -466,7 +478,39 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     centerClientX: number;
     centerClientY: number;
     initDist: number;
+    lastX: number;
+    lastY: number;
+    lastW: number;
+    lastH: number;
+    lastOffX: number;
+    lastOffY: number;
+    lastScale: number;
   } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragActionRef = useRef<(() => void) | null>(null);
+
+  const flushPendingDragAction = () => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    const fn = pendingDragActionRef.current;
+    if (fn) {
+      pendingDragActionRef.current = null;
+      fn();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingDragActionRef.current = null;
+      activeDragRef.current = null;
+    };
+  }, []);
 
   const canonical = useMemo(() => getCanonicalCanvasSize(aspectType), [aspectType]);
   const defaultBox = useMemo(() => getDefaultExplainerBoxForAspect(aspectType), [aspectType]);
@@ -485,16 +529,30 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
+    let rafId = 0;
     const sync = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) {
-        setStageSize({ w: el.clientWidth, h: el.clientHeight });
-      }
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        if (w > 0 && h > 0) {
+          setStageSize((prev) =>
+            Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - h) <= 1 ? prev : { w, h }
+          );
+        }
+      });
     };
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [aspectType]);
+
+  const shouldSkipMainVideoExtract = !useGreenScreen && Boolean(videoThumbUrl);
 
   // Extract single ultra-lightweight (~5-10 KB) low-res thumbnail once per videoUrl
   // (shared for Normal preview <img> AND Green Screen canvas cutout; releases video immediately so mobile never hangs)
@@ -502,11 +560,13 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     let cancelled = false;
     let captured = false;
     rawFrameRef.current = null;
-    setHasKeyedPresenter(false);
-    setKeyedThumbUrl(null);
-    setNormalThumbUrl(null);
+    setHasKeyedPresenter((prev) => (prev ? false : prev));
+    setKeyedThumbUrl((prev) => (prev === null ? prev : null));
+    setNormalThumbUrl((prev) => (prev === null ? prev : null));
 
     if (!videoUrl) return;
+    // When Green Screen is OFF and a ~5-6 KB main video thumbnail is already provided, skip decoding the main video
+    if (shouldSkipMainVideoExtract) return;
 
     const video = document.createElement('video');
     if (!videoUrl.startsWith('blob:') && !videoUrl.startsWith('data:')) {
@@ -549,7 +609,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
         // Save lightweight ~5-10 KB low-quality JPEG thumbnail for non-blocking preview
         try {
           const tinyJpeg = off.toDataURL('image/jpeg', 0.55);
-          if (!cancelled) setNormalThumbUrl(tinyJpeg);
+          if (!cancelled) setNormalThumbUrl((prev) => (prev === tinyJpeg ? prev : tinyJpeg));
         } catch {}
 
         // Also cache corner-sampled ImageData for Green Screen chroma-key preview
@@ -578,7 +638,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             height: ch,
             cornerRgb: [Math.round(sr / 4), Math.round(sg / 4), Math.round(sb / 4)],
           };
-          if (!cancelled) setHasKeyedPresenter(true);
+          if (!cancelled) setHasKeyedPresenter((prev) => (prev ? prev : true));
         } catch {}
       } catch {} finally {
         releaseVideo();
@@ -603,69 +663,82 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
       video.removeEventListener('seeked', onSeeked);
       releaseVideo();
     };
-  }, [videoUrl]);
+  }, [videoUrl, useGreenScreen, shouldSkipMainVideoExtract]);
 
-  // Run lightweight chroma-key on captured presenter thumbnail and cache transparent PNG URL
+  // Run lightweight chroma-key on captured presenter thumbnail inside rAF (throttled & never synchronously sets state in useEffect)
   useEffect(() => {
     const raw = rawFrameRef.current;
     if (!useGreenScreen || !hasKeyedPresenter || !raw) {
-      setKeyedThumbUrl(null);
+      setKeyedThumbUrl((prev) => (prev === null ? prev : null));
       return;
     }
-    const canvas = document.createElement('canvas');
-    canvas.width = raw.width;
-    canvas.height = raw.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = raw.width;
+      canvas.height = raw.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    const out = new ImageData(new Uint8ClampedArray(raw.imageData.data), raw.width, raw.height);
-    const data = out.data;
-    const mode = style.greenScreenKeyColor || 'auto';
-    let kr = 0,
-      kg = 255,
-      kb = 0;
-    if (mode === 'blue') {
-      kr = 0;
-      kg = 70;
-      kb = 255;
-    } else if (mode === 'auto') {
-      const [cr, cg, cb] = raw.cornerRgb;
-      if ((cg > cr + 20 && cg > cb + 18) || (cb > cr + 20 && cb > cg + 15)) {
-        kr = cr;
-        kg = cg;
-        kb = cb;
-      }
-    }
-    const simDist =
-      Math.max(0.02, Math.min(0.45, Number(style.greenScreenSimilarity ?? 0.08))) * 441.67;
-    const blendDist =
-      Math.max(0.02, Math.min(0.22, Number(style.greenScreenBlend ?? 0.08))) * 441.67;
-    const isBlueKey = mode === 'blue' || (mode === 'auto' && kb > kg + 15);
-
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const dist = Math.sqrt((r - kr) ** 2 + (g - kg) ** 2 + (b - kb) ** 2);
-      if (dist < simDist) {
-        data[i + 3] = 0;
-      } else if (dist < simDist + blendDist) {
-        data[i + 3] = Math.round(((dist - simDist) / Math.max(1, blendDist)) * 255);
-      }
-      if (data[i + 3] > 0) {
-        if (!isBlueKey && g > Math.max(r, b)) {
-          data[i + 1] = Math.round(g * 0.5 + Math.max(r, b) * 0.5);
-        } else if (isBlueKey && b > Math.max(r, g)) {
-          data[i + 2] = Math.round(b * 0.5 + Math.max(r, g) * 0.5);
+      const out = new ImageData(new Uint8ClampedArray(raw.imageData.data), raw.width, raw.height);
+      const data = out.data;
+      const mode = style.greenScreenKeyColor || 'auto';
+      let kr = 0,
+        kg = 255,
+        kb = 0;
+      if (mode === 'blue') {
+        kr = 0;
+        kg = 70;
+        kb = 255;
+      } else if (mode === 'auto') {
+        const [cr, cg, cb] = raw.cornerRgb;
+        if ((cg > cr + 20 && cg > cb + 18) || (cb > cr + 20 && cb > cg + 15)) {
+          kr = cr;
+          kg = cg;
+          kb = cb;
         }
       }
-    }
-    ctx.putImageData(out, 0, 0);
-    try {
-      setKeyedThumbUrl(canvas.toDataURL('image/png'));
-    } catch {
-      setKeyedThumbUrl(null);
-    }
+      const simDist =
+        Math.max(0.02, Math.min(0.45, Number(style.greenScreenSimilarity ?? 0.08))) * 441.67;
+      const blendDist =
+        Math.max(0.02, Math.min(0.22, Number(style.greenScreenBlend ?? 0.08))) * 441.67;
+      const isBlueKey = mode === 'blue' || (mode === 'auto' && kb > kg + 15);
+
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const dist = Math.sqrt((r - kr) ** 2 + (g - kg) ** 2 + (b - kb) ** 2);
+        if (dist < simDist) {
+          data[i + 3] = 0;
+        } else if (dist < simDist + blendDist) {
+          data[i + 3] = Math.round(((dist - simDist) / Math.max(1, blendDist)) * 255);
+        }
+        if (data[i + 3] > 0) {
+          if (!isBlueKey && g > Math.max(r, b)) {
+            data[i + 1] = Math.round(g * 0.5 + Math.max(r, b) * 0.5);
+          } else if (isBlueKey && b > Math.max(r, g)) {
+            data[i + 2] = Math.round(b * 0.5 + Math.max(r, g) * 0.5);
+          }
+        }
+      }
+      ctx.putImageData(out, 0, 0);
+      try {
+        const nextKeyed = canvas.toDataURL('image/png');
+        if (!cancelled) {
+          setKeyedThumbUrl((prev) => (prev === nextKeyed ? prev : nextKeyed));
+        }
+      } catch {
+        if (!cancelled) {
+          setKeyedThumbUrl((prev) => (prev === null ? prev : null));
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
   }, [
     useGreenScreen,
     hasKeyedPresenter,
@@ -718,17 +791,44 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
 
   const activeScene = effectivePlan.scenes[activeSceneIndex] || effectivePlan.scenes[0];
 
-  const activeBgClip = useMemo(() => {
-    if (!useGreenScreen || greenScreenBgClips.length === 0) return null;
-    for (const bg of greenScreenBgClips) {
-      const matched = words.filter((w) => bg.wordIds.includes(w.id));
-      if (matched.length === 0) continue;
-      const bs = Math.min(...matched.map((w) => w.start));
-      const be = Math.max(...matched.map((w) => w.end));
-      if (currentTime >= bs && currentTime <= be) return bg;
+  const resolvedBgClips = useMemo(() => {
+    if (!useGreenScreen || greenScreenBgClips.length === 0 || words.length === 0) return [];
+    const wordMap = new Map<string, WordItem>();
+    words.forEach((w) => wordMap.set(w.id, w));
+    const list = greenScreenBgClips
+      .map((bg) => {
+        const matched = (bg.wordIds || [])
+          .map((id) => wordMap.get(id))
+          .filter((w): w is WordItem => Boolean(w));
+        if (matched.length === 0) return null;
+        const bs = Math.min(...matched.map((w) => Number(w.start) || 0));
+        const be = Math.max(...matched.map((w) => Number(w.end) || 0));
+        return {
+          ...bg,
+          start: Math.max(0, bs),
+          end: Math.max(bs + 0.1, be),
+        };
+      })
+      .filter((c): c is ImageOverlayItem & { start: number; end: number } => Boolean(c))
+      .sort((a, b) => a.start - b.start);
+
+    for (let i = 1; i < list.length; i++) {
+      if (list[i].start < list[i - 1].end) {
+        list[i].start = list[i - 1].end;
+      }
     }
-    return null;
-  }, [useGreenScreen, greenScreenBgClips, words, currentTime]);
+    return list;
+  }, [useGreenScreen, greenScreenBgClips, words]);
+
+  const activeBgClip = useMemo(() => {
+    if (resolvedBgClips.length === 0) return null;
+    return (
+      resolvedBgClips.find((bg, idx) => {
+        const isLast = idx === resolvedBgClips.length - 1;
+        return currentTime >= bg.start && (isLast ? currentTime <= bg.end : currentTime < bg.end);
+      }) || null
+    );
+  }, [resolvedBgClips, currentTime]);
 
   const director = useMemo(
     () => resolveExplainerDirectorConfig(style.motionExplainerDirector, useGreenScreen),
@@ -798,6 +898,7 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     e: React.PointerEvent,
     mode: 'move' | 'resize' | 'presenter' | 'presenter_resize'
   ) => {
+    onPausePreview?.();
     e.stopPropagation();
     e.preventDefault();
     try {
@@ -833,7 +934,28 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
       centerClientX,
       centerClientY,
       initDist,
+      lastX: safeBox.xPct,
+      lastY: safeBox.yPct,
+      lastW: safeBox.wPct,
+      lastH: safeBox.hPct,
+      lastOffX: initOffX,
+      lastOffY: initOffY,
+      lastScale: initScale,
     };
+  };
+
+  const scheduleDragAction = (fn: () => void) => {
+    pendingDragActionRef.current = fn;
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const action = pendingDragActionRef.current;
+        if (action) {
+          pendingDragActionRef.current = null;
+          action();
+        }
+      });
+    }
   };
 
   const movePointer = (e: React.PointerEvent) => {
@@ -848,7 +970,9 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
         0.35,
         Math.min(2.2, Number((d.initScale * (curDist / d.initDist)).toFixed(2)))
       );
-      onPresenterScaleChange(nextScale);
+      if (nextScale === d.lastScale) return;
+      d.lastScale = nextScale;
+      scheduleDragAction(() => onPresenterScaleChange(nextScale));
       return;
     }
 
@@ -858,7 +982,10 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
       const ry = Math.max(0.05, stageScaleY);
       const nextX = Math.max(-800, Math.min(800, Math.round(d.initOffX + (e.clientX - d.startX) / rx)));
       const nextY = Math.max(-600, Math.min(600, Math.round(d.initOffY + (e.clientY - d.startY) / ry)));
-      onPresenterOffsetChange(nextX, nextY);
+      if (nextX === d.lastOffX && nextY === d.lastOffY) return;
+      d.lastOffX = nextX;
+      d.lastOffY = nextY;
+      scheduleDragAction(() => onPresenterOffsetChange(nextX, nextY));
       return;
     }
 
@@ -868,20 +995,27 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
     if (d.mode === 'move') {
       const nextX = Math.max(2, Math.min(98 - d.initBox.wPct, Math.round(d.initBox.xPct + dxPct)));
       const nextY = Math.max(2, Math.min(98 - d.initBox.hPct, Math.round(d.initBox.yPct + dyPct)));
-      onBoxChange({ ...d.initBox, xPct: nextX, yPct: nextY });
+      if (nextX === d.lastX && nextY === d.lastY) return;
+      d.lastX = nextX;
+      d.lastY = nextY;
+      scheduleDragAction(() => onBoxChange({ ...d.initBox, xPct: nextX, yPct: nextY }));
     } else {
       const maxW = 98 - d.initBox.xPct;
       const maxH = 98 - d.initBox.yPct;
       const nextW = Math.max(28, Math.min(maxW, Math.round(d.initBox.wPct + dxPct)));
       const nextH = Math.max(20, Math.min(maxH, Math.round(d.initBox.hPct + dyPct)));
-      onBoxChange({ ...d.initBox, wPct: nextW, hPct: nextH });
+      if (nextW === d.lastW && nextH === d.lastH) return;
+      d.lastW = nextW;
+      d.lastH = nextH;
+      scheduleDragAction(() => onBoxChange({ ...d.initBox, wPct: nextW, hPct: nextH }));
     }
   };
 
   const endPointer = (e?: React.PointerEvent) => {
     if (e) e.stopPropagation();
+    flushPendingDragAction();
     activeDragRef.current = null;
-    setPresenterDragKind('none');
+    setPresenterDragKind((prev) => (prev === 'none' ? prev : 'none'));
   };
 
   const showStudioBg = useGreenScreen;
@@ -981,17 +1115,19 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
         ? getPresenterAnimCss(activeScene.presenterAnim, sceneDurSec, director.enabled, isPlaying)
         : undefined;
 
+    const effectiveNormalThumbUrl = videoThumbUrl || normalThumbUrl;
     return (
       <div className="pointer-events-none" style={containerStyle}>
-        {normalThumbUrl ? (
+        {effectiveNormalThumbUrl ? (
           <div
             key={`norm-pres-${activeScene.id}-${activeScene.presenterAnim || 'def'}`}
             className="w-full h-full"
             style={{ animation: presAnimCss, transformOrigin: '50% 6%' }}
           >
             <img
-              src={normalThumbUrl}
+              src={effectiveNormalThumbUrl}
               alt="Video thumbnail preview"
+              decoding="async"
               draggable={false}
               className={`w-full h-full ${isPip ? 'object-cover' : 'object-contain'}`}
               style={{
@@ -1380,7 +1516,9 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
       `}</style>
       <div
         ref={stageRef}
+        onClick={() => onPausePreview?.()}
         onPointerDown={(e) => {
+          onPausePreview?.();
           if (useGreenScreen && onPresenterOffsetChange) {
             startPointer(e, 'presenter');
           }
@@ -1406,14 +1544,28 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             }}
           />
         )}
-        {/* Timestamp-triggered Green Screen Background Clip preview */}
-        {useGreenScreen && activeBgClip?.dataUrl && (
-          <img
-            src={activeBgClip.dataUrl}
-            alt={activeBgClip.name}
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover"
-            style={{ zIndex: 1 }}
-          />
+        {/* Timestamp-triggered Green Screen Background Clip preview (Natural Aspect Ratio + Interactive Border/Resize/Move) */}
+        {useGreenScreen && (
+          <>
+            <PreviewOverlayLayer
+              overlays={bgOverlayItems}
+              currentTime={currentTime}
+              aspectType={aspectType}
+              zIndexClass="z-[1]"
+              variant="bg"
+              renderMode="media"
+            />
+            <PreviewOverlayLayer
+              overlays={bgOverlayItems}
+              currentTime={currentTime}
+              aspectType={aspectType}
+              zIndexClass="z-[24]"
+              variant="bg"
+              renderMode="controls"
+              onTransformChange={onBgTransformChange}
+              onInteractionStart={onPausePreview}
+            />
+          </>
         )}
 
         {/* Full-Canvas Dynamic Backdrop when shotMode is fullscreen_graphics or presenter_pip (hidden in floating clear) */}
@@ -1422,9 +1574,12 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             className="pointer-events-none absolute inset-0 transition-colors duration-300"
             style={{
               zIndex: 8,
-              background: `linear-gradient(175deg, ${hexToRgbaCss(palette.bg1, 0.72, 'rgba(8, 14, 28, 0.72)')} 0%, ${hexToRgbaCss(palette.bg2, 0.84, 'rgba(16, 22, 36, 0.84)')} 100%)`,
-              backdropFilter: 'blur(20px)',
-              WebkitBackdropFilter: 'blur(20px)',
+              background:
+                useGreenScreen && activeBgClip
+                  ? `linear-gradient(175deg, ${hexToRgbaCss(palette.bg1, 0.28, 'rgba(8, 14, 28, 0.28)')} 0%, ${hexToRgbaCss(palette.bg2, 0.4, 'rgba(16, 22, 36, 0.4)')} 100%)`
+                  : `linear-gradient(175deg, ${hexToRgbaCss(palette.bg1, 0.72, 'rgba(8, 14, 28, 0.72)')} 0%, ${hexToRgbaCss(palette.bg2, 0.84, 'rgba(16, 22, 36, 0.84)')} 100%)`,
+              backdropFilter: useGreenScreen && activeBgClip ? 'blur(4px)' : 'blur(20px)',
+              WebkitBackdropFilter: useGreenScreen && activeBgClip ? 'blur(4px)' : 'blur(20px)',
             }}
           />
         )}
@@ -3167,7 +3322,10 @@ export const MotionExplainerPreview: React.FC<MotionExplainerPreviewProps> = ({
             max={loopDuration}
             step={0.05}
             value={Math.min(loopDuration, currentTime)}
-            onChange={(e) => setCurrentTime(Number(e.target.value))}
+            onChange={(e) => {
+              onPausePreview?.();
+              setCurrentTime(Number(e.target.value));
+            }}
             className="flex-1 h-1 accent-[#00f5d4] cursor-pointer"
           />
           <span className="text-[10px] font-mono text-slate-500 tabular-nums w-8 text-right">

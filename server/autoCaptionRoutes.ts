@@ -3034,6 +3034,63 @@ export function registerAutoCaptionRoutes(
     }
   });
 
+  // Stream Overlay / Background Video Clip for preview playback with byte-range support
+  app.get('/api/overlay-video/:id', (req, res) => {
+    const cleanId = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!cleanId) {
+      res.statusCode = 400;
+      res.end('Invalid video id');
+      return;
+    }
+    const filePath = path.join(os.tmpdir(), `ovvid_${cleanId}.mp4`);
+    const inPath = path.join(os.tmpdir(), `ovvid_in_${cleanId}`);
+    const resolvedPath = fs.existsSync(filePath) ? filePath : fs.existsSync(inPath) ? inPath : null;
+
+    if (!resolvedPath) {
+      res.statusCode = 404;
+      res.end('Overlay video not found');
+      return;
+    }
+
+    try {
+      const stat = fs.statSync(resolvedPath);
+      const fileSize = stat.size;
+      const range = req.headers.range;
+
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        if (start >= fileSize || end >= fileSize) {
+          res.status(416).set('Content-Range', `bytes */${fileSize}`).end();
+          return;
+        }
+        const chunksize = end - start + 1;
+        const fileStream = fs.createReadStream(resolvedPath, { start, end });
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunksize,
+          'Content-Type': 'video/mp4',
+        });
+        fileStream.pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Length': fileSize,
+          'Content-Type': 'video/mp4',
+          'Accept-Ranges': 'bytes',
+        });
+        fs.createReadStream(resolvedPath).pipe(res);
+      }
+    } catch (err: any) {
+      console.warn('Overlay video streaming error:', err);
+      if (!res.writableEnded) {
+        res.statusCode = 500;
+        res.end('Video stream error');
+      }
+    }
+  });
+
   // AI Kinetic Typography Director Blueprint Endpoint (Gemini LLM)
   app.post('/api/ai-caption-plan', async (req, res) => {
     try {
@@ -3813,7 +3870,7 @@ export function registerAutoCaptionRoutes(
             updateRenderJob(asyncJobId, { progress: 22, stage: 'preparing_media' });
           }
 
-      // Prepare up to 8 combined images and 8 combined videos across foreground overlays + green screen BG clips
+      // Prepare up to 12 images and 8 videos independently for foreground overlays and for green screen BG clips
       type OverlayAnimType = 'none' | 'fade' | 'zoom' | 'slide_up' | 'slide_down' | 'slide_left' | 'slide_right';
       const VALID_ANIMS = new Set<OverlayAnimType>(['none', 'fade', 'zoom', 'slide_up', 'slide_down', 'slide_left', 'slide_right']);
 
@@ -3828,15 +3885,115 @@ export function registerAutoCaptionRoutes(
         width: number;
         height: number;
         clipDuration?: number;
+        customX?: number;
+        customY?: number;
+        customScale?: number;
+        removeGreenScreen?: boolean;
+        greenKeyHex?: string;
+        greenScreenSensitivity?: number;
       }
-      let imageCount = 0;
-      let videoCount = 0;
+
+      const detectOverlayVideoGreenKeyHex = async (
+        srcVideo: string,
+        clipDur: number
+      ): Promise<string | null> => {
+        try {
+          const ssSec = clipDur > 0.35 ? Math.min(0.25, clipDur * 0.2).toFixed(2) : '0';
+          const { stdout } = await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-nostats',
+              '-loglevel',
+              'error',
+              '-ss',
+              ssSec,
+              '-i',
+              srcVideo,
+              '-frames:v',
+              '1',
+              '-vf',
+              'scale=16:16',
+              '-f',
+              'rawvideo',
+              '-pix_fmt',
+              'rgb24',
+              '-',
+            ],
+            { encoding: 'buffer' as any, timeout: 10000, maxBuffer: 1024 * 1024 }
+          );
+          const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '');
+          if (buf.length < 16 * 16 * 3) return null;
+
+          // First inspect the 4 corners of the 16x16 frame
+          const cornerOffsets = [0, 15, 15 * 16, 15 * 16 + 15];
+          let cSumR = 0;
+          let cSumG = 0;
+          let cSumB = 0;
+          let cCount = 0;
+          for (const pxIdx of cornerOffsets) {
+            const o = pxIdx * 3;
+            const r = buf[o];
+            const g = buf[o + 1];
+            const b = buf[o + 2];
+            if (g > r + 20 && g > b + 18 && g > 65) {
+              cSumR += r;
+              cSumG += g;
+              cSumB += b;
+              cCount++;
+            }
+          }
+          if (cCount > 0) {
+            const r = Math.round(cSumR / cCount);
+            const g = Math.round(cSumG / cCount);
+            const b = Math.round(cSumB / cCount);
+            return (
+              r.toString(16).padStart(2, '0') +
+              g.toString(16).padStart(2, '0') +
+              b.toString(16).padStart(2, '0')
+            ).toUpperCase();
+          }
+
+          // Fallback: scan all 256 pixels for bright chroma-green regions
+          let gSumR = 0;
+          let gSumG = 0;
+          let gSumB = 0;
+          let gCount = 0;
+          for (let px = 0; px < 256; px++) {
+            const o = px * 3;
+            const r = buf[o];
+            const g = buf[o + 1];
+            const b = buf[o + 2];
+            if (g > r + 35 && g > b + 35 && g > 85) {
+              gSumR += r;
+              gSumG += g;
+              gSumB += b;
+              gCount++;
+            }
+          }
+          if (gCount >= 6) {
+            const r = Math.round(gSumR / gCount);
+            const g = Math.round(gSumG / gCount);
+            const b = Math.round(gSumB / gCount);
+            return (
+              r.toString(16).padStart(2, '0') +
+              g.toString(16).padStart(2, '0') +
+              b.toString(16).padStart(2, '0')
+            ).toUpperCase();
+          }
+        } catch (err) {
+          console.warn('[OverlayGreenScreen] Corner sample failed, skipping key:', err);
+        }
+        return null;
+      };
 
       const prepareOverlayList = async (
         sourceList: any[],
         options: { forceFullscreen?: boolean; tempPaths: string[]; filePrefix: string }
       ): Promise<PreparedOverlay[]> => {
         const result: PreparedOverlay[] = [];
+        let imageCount = 0;
+        let videoCount = 0;
         for (let i = 0; i < sourceList.length; i++) {
           const ov = sourceList[i];
           if (!ov) continue;
@@ -3875,6 +4032,18 @@ export function registerAutoCaptionRoutes(
               }
             } catch {}
 
+            const customX = typeof ov.customX === 'number' && Number.isFinite(ov.customX) ? ov.customX : undefined;
+            const customY = typeof ov.customY === 'number' && Number.isFinite(ov.customY) ? ov.customY : undefined;
+            const customScale = typeof ov.customScale === 'number' && Number.isFinite(ov.customScale) ? ov.customScale : undefined;
+            const wantsGreenKey = Boolean(ov.removeGreenScreen);
+            const greenSimVal = Math.max(
+              0.02,
+              Math.min(0.45, Number(ov.greenScreenSensitivity ?? 0.08))
+            );
+            const detectedGreenHex = wantsGreenKey
+              ? await detectOverlayVideoGreenKeyHex(ovVidPath, clipDuration)
+              : null;
+
             result.push({
               kind: 'video',
               filePath: ovVidPath,
@@ -3886,6 +4055,12 @@ export function registerAutoCaptionRoutes(
               width: Math.max(16, Number(ov.width) || 480),
               height: Math.max(16, Number(ov.height) || 480),
               clipDuration,
+              customX,
+              customY,
+              customScale,
+              removeGreenScreen: Boolean(wantsGreenKey && detectedGreenHex),
+              greenKeyHex: detectedGreenHex || undefined,
+              greenScreenSensitivity: greenSimVal,
             });
             videoCount++;
           } else {
@@ -3926,6 +4101,10 @@ export function registerAutoCaptionRoutes(
               continue;
             }
 
+            const customX = typeof ov.customX === 'number' && Number.isFinite(ov.customX) ? ov.customX : undefined;
+            const customY = typeof ov.customY === 'number' && Number.isFinite(ov.customY) ? ov.customY : undefined;
+            const customScale = typeof ov.customScale === 'number' && Number.isFinite(ov.customScale) ? ov.customScale : undefined;
+
             result.push({
               kind: 'image',
               filePath: usableOvPath,
@@ -3936,6 +4115,9 @@ export function registerAutoCaptionRoutes(
               end,
               width: Math.max(16, Number(ov.width) || 720),
               height: Math.max(16, Number(ov.height) || 720),
+              customX,
+              customY,
+              customScale,
             });
             imageCount++;
           }
@@ -3948,11 +4130,29 @@ export function registerAutoCaptionRoutes(
         tempPaths: tempOverlayPaths,
         filePrefix: 'ov',
       });
-      const preparedBgClips = await prepareOverlayList(activeRawBgClips, {
-        forceFullscreen: true,
-        tempPaths: tempBgPaths,
-        filePrefix: 'gsbg',
-      });
+      const preparedBgClips = (
+        await prepareOverlayList(activeRawBgClips, {
+          forceFullscreen: true,
+          tempPaths: tempBgPaths,
+          filePrefix: 'gsbg',
+        })
+      ).sort((a, b) => a.start - b.start);
+
+      // Enforce strictly non-overlapping boundaries between background clips so adjacent BG images & BG videos never collide at frame handoffs
+      for (let i = 1; i < preparedBgClips.length; i++) {
+        const prev = preparedBgClips[i - 1];
+        const curr = preparedBgClips[i];
+        if (prev.end >= curr.start) {
+          const safeBoundary = Math.max(prev.start + 0.12, curr.start);
+          prev.end = Number(Math.max(prev.start + 0.1, safeBoundary - 0.03).toFixed(2));
+          if (curr.start < prev.end + 0.03) {
+            curr.start = Number((prev.end + 0.03).toFixed(2));
+          }
+          if (curr.end <= curr.start) {
+            curr.end = Number((curr.start + 0.12).toFixed(2));
+          }
+        }
+      }
 
       let w = 1080, h = 1920, videoDuration = 0, hasSourceAudio = false;
       try {
@@ -4027,7 +4227,17 @@ export function registerAutoCaptionRoutes(
         let curLabel = baseLabel;
         items.forEach((ov, idx) => {
           const inputIdx = startInputIdx + idx;
-          const box = computeOverlayBox(tw, th, ov.width, ov.height, ov.size, ov.position);
+          const box = computeOverlayBox(
+            tw,
+            th,
+            ov.width,
+            ov.height,
+            ov.size,
+            ov.position,
+            ov.customX,
+            ov.customY,
+            ov.customScale
+          );
           const ovLabel = `${labelPrefix}_${idx}`;
           const nextLabel = `v_${labelPrefix}_${idx}`;
           const startStr = ov.start.toFixed(2);
@@ -4056,10 +4266,22 @@ export function registerAutoCaptionRoutes(
 
           const targetW = box.isCover ? tw : box.w;
           const targetH = box.isCover ? th : box.h;
-          const ovPixFmt = ov.kind === 'video' && ov.animation === 'none' ? 'yuv420p' : 'rgba';
+          const ovPixFmt =
+            ov.kind === 'video' && ov.animation === 'none' && !ov.removeGreenScreen
+              ? 'yuv420p'
+              : 'rgba';
+          const sarNorm = `scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)',setsar=1`;
           const baseScale = box.isCover
-            ? `scale=${tw}:${th}:force_original_aspect_ratio=increase,crop=${tw}:${th},format=${ovPixFmt}`
-            : `scale=${box.w}:${box.h},format=${ovPixFmt}`;
+            ? `${sarNorm},scale=${tw}:${th}:force_original_aspect_ratio=increase,crop=${tw}:${th},setsar=1,format=${ovPixFmt}`
+            : `${sarNorm},scale=${box.w}:${box.h},setsar=1,format=${ovPixFmt}`;
+          const ovSimStr = Math.max(
+            0.02,
+            Math.min(0.45, Number(ov.greenScreenSensitivity ?? 0.08))
+          ).toFixed(2);
+          const chromaKeyStage =
+            ov.kind === 'video' && ov.removeGreenScreen && ov.greenKeyHex
+              ? `,format=yuva420p,chromakey=color=0x${ov.greenKeyHex}:similarity=${ovSimStr}:blend=0.08,format=rgba,despill=type=green:mix=0.45:expand=0.25`
+              : '';
           const staticLoopStage =
             ov.kind === 'image' && ov.animation !== 'none'
               ? `,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${trimDurStr},setpts=PTS-STARTPTS+(${startStr}/TB)`
@@ -4088,10 +4310,10 @@ export function registerAutoCaptionRoutes(
             posExpr = `x='${box.x}':y='${box.y}+if(lt(t,${inEndStr}),-(${box.y}+h)*pow(1-clip((t-${startStr})/${animDStr},0,1),2),if(gt(t,${outStartStr}),(H-${box.y})*pow(clip((t-${outStartStr})/${animDStr},0,1),2),0))'`;
           }
 
-          parts.push(`[${inputIdx}:v]${ptsPrefix}${baseScale}${staticLoopStage}${animFilter}[${ovLabel}]`);
+          parts.push(`[${inputIdx}:v]${ptsPrefix}${baseScale}${chromaKeyStage}${staticLoopStage}${animFilter}[${ovLabel}]`);
           const eofMode = ov.kind === 'video' || ov.animation !== 'none' ? 'pass' : 'repeat';
           parts.push(
-            `[${curLabel}][${ovLabel}]overlay=${posExpr}:enable='between(t,${startStr},${endStr})':eof_action=${eofMode}:shortest=0[${nextLabel}]`
+            `[${curLabel}][${ovLabel}]overlay=${posExpr}:enable='between(t,${startStr},${endStr})':eof_action=${eofMode}:shortest=0:format=auto,format=yuv420p[${nextLabel}]`
           );
           curLabel = nextLabel;
         });
@@ -5246,14 +5468,14 @@ export function registerAutoCaptionRoutes(
 
           activeBgClips.forEach((bg) => {
             if (bg.kind === 'video') {
-              ffmpegArgs.push('-stream_loop', '-1', '-i', bg.filePath);
+              ffmpegArgs.push('-threads', '1', '-stream_loop', '-1', '-i', bg.filePath);
             } else {
               ffmpegArgs.push('-threads', '1', '-i', bg.filePath);
             }
           });
           preparedOverlays.forEach((ov) => {
             if (ov.kind === 'video') {
-              ffmpegArgs.push('-stream_loop', '-1', '-i', ov.filePath);
+              ffmpegArgs.push('-threads', '1', '-stream_loop', '-1', '-i', ov.filePath);
             } else {
               ffmpegArgs.push('-threads', '1', '-i', ov.filePath);
             }

@@ -265,7 +265,7 @@ export const PromptAndSettings: React.FC<PromptAndSettingsProps> = ({
               <input
                 type="text"
                 placeholder="Optional voice ID from kling-video/create-voice"
-                value={voiceId}
+                value={voiceId || ''}
                 onChange={(e) => onVoiceIdChange && onVoiceIdChange(e.target.value)}
                 className="w-full bg-[#050811] border border-cyan-500/30 rounded px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400 font-mono"
               />
@@ -278,7 +278,7 @@ export const PromptAndSettings: React.FC<PromptAndSettingsProps> = ({
               <input
                 type="url"
                 placeholder="https://.../reference_motion.mp4"
-                value={referenceVideoUrl}
+                value={referenceVideoUrl || ''}
                 onChange={(e) => onReferenceVideoUrlChange && onReferenceVideoUrlChange(e.target.value)}
                 className="w-full bg-[#050811] border border-cyan-500/30 rounded px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400 font-mono"
               />

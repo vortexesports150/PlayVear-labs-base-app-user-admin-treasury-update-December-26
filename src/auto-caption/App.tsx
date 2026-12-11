@@ -161,6 +161,8 @@ export default function App({
   const [videoMetadata, setVideoMetadata] = useState<VideoMetadata | null>(null);
   const [words, setWords] = useState<WordItem[]>([]);
   const [overlays, setOverlays] = useState<ImageOverlayItem[]>([]);
+  const latestOverlaysRef = React.useRef<ImageOverlayItem[]>(overlays);
+  latestOverlaysRef.current = overlays;
   const [greenScreenBgClips, setGreenScreenBgClips] = useState<ImageOverlayItem[]>([]);
   const [style, setStyle] = useState<SubtitleStyle>(() => ({
     ...DEFAULT_STYLE,
@@ -1302,7 +1304,7 @@ export default function App({
   // Keep Free Tier locked to 720p HD export resolution by default
   useEffect(() => {
     if (effectiveTierRank < 1 && style.resolution !== '720p') {
-      setStyle((prev) => ({ ...prev, resolution: '720p' }));
+      setStyle((prev) => (prev.resolution === '720p' ? prev : { ...prev, resolution: '720p' }));
     }
   }, [effectiveTierRank, style.resolution]);
 
@@ -2455,7 +2457,7 @@ export default function App({
       const activeBgClips = isGreenScreenActive
         ? greenScreenBgClips.filter((bg) => bg.wordIds.length > 0)
         : [];
-      const resolvedBgClips = resolveOverlayIntervals(activeBgClips, words);
+      const resolvedBgClips = resolveOverlayIntervals(activeBgClips, words, true);
       const imageOvCount = resolvedOverlays.filter((o) => o.mediaType !== 'video').length;
       const videoOvCount = resolvedOverlays.filter((o) => o.mediaType === 'video').length;
 
@@ -3251,6 +3253,30 @@ export default function App({
           <StyleStep
             words={words}
             overlays={overlays}
+            onUpdateOverlays={(newOverlays) => {
+              const prev = latestOverlaysRef.current;
+              const isTransformOnly =
+                prev.length === newOverlays.length &&
+                prev.every((p, idx) => {
+                  const n = newOverlays[idx];
+                  return (
+                    p.id === n.id &&
+                    p.size === n.size &&
+                    p.position === n.position &&
+                    p.wordIds.length === n.wordIds.length &&
+                    p.wordIds.every((wid, wi) => wid === n.wordIds[wi])
+                  );
+                });
+              latestOverlaysRef.current = newOverlays;
+              setOverlays(newOverlays);
+              if (!isTransformOnly) {
+                aiPlanCacheRef.current = {};
+                setAiCacheVersion((v) => v + 1);
+                setStyle((prevStyle) =>
+                  prevStyle.aiCaptionPlan ? { ...prevStyle, aiCaptionPlan: null } : prevStyle
+                );
+              }
+            }}
             greenScreenBgClips={greenScreenBgClips}
             onUpdateGreenScreenBgClips={setGreenScreenBgClips}
             videoFileSizeBytes={videoFileSizeBytes}

@@ -35,6 +35,18 @@ export const OVERLAY_BADGE_COLORS = [
   '#34d399',
   '#fb7185',
   '#f97316',
+  '#22d3ee',
+  '#e879f9',
+  '#a3e635',
+  '#60a5fa',
+  '#facc15',
+  '#c084fc',
+  '#2dd4bf',
+  '#f43f5e',
+  '#818cf8',
+  '#4ade80',
+  '#fb923c',
+  '#ec4899',
 ];
 
 async function computeFileFingerprint(
@@ -215,8 +227,8 @@ export function extractTinyVideoThumbnail(videoUrl?: string | null): Promise<str
           finish(null);
           return;
         }
-        // ~6-7 KB target (max 6800 bytes)
-        const tinyUrl = encodeTinyPreviewDataUrl(video, vw, vh, 6800, 224, false);
+        // Strictly ~5-6 KB target (max 5600 bytes) for Live Preview backdrop
+        const tinyUrl = encodeTinyPreviewDataUrl(video, vw, vh, 5600, 184, false);
         finish(tinyUrl || null);
       } catch {
         finish(null);
@@ -261,7 +273,7 @@ export async function generateTinyOverlayThumbnail(
   cacheKey?: string
 ): Promise<string> {
   if (!sourceDataUrl) return '';
-  if (estimateDataUrlBytes(sourceDataUrl) <= 4096) {
+  if (estimateDataUrlBytes(sourceDataUrl) <= 6144) {
     return sourceDataUrl;
   }
   const key = cacheKey || sourceDataUrl.slice(0, 120) + ':' + sourceDataUrl.length;
@@ -272,10 +284,10 @@ export async function generateTinyOverlayThumbnail(
     const img = await loadImageElement(sourceDataUrl);
     const iw = img.naturalWidth || img.width || 320;
     const ih = img.naturalHeight || img.height || 320;
-    // ~3-4 KB target (max 3850 bytes), preserving alpha via WebP when needed
-    const tiny = encodeTinyPreviewDataUrl(img, iw, ih, 3850, 144, true);
-    if (tiny) {
-      if (overlayTinyThumbCache.size >= 40) {
+    // Strictly <= 5.5 KB tiny thumbnail for UI lists & live preview (full-res dataUrl is only for video render)
+    const tiny = encodeTinyPreviewDataUrl(img, iw, ih, 5500, 112, true);
+    if (tiny && estimateDataUrlBytes(tiny) <= 6656) {
+      if (overlayTinyThumbCache.size >= 48) {
         const oldest = overlayTinyThumbCache.keys().next().value;
         if (oldest) overlayTinyThumbCache.delete(oldest);
       }
@@ -284,7 +296,7 @@ export async function generateTinyOverlayThumbnail(
     }
   } catch {}
 
-  return sourceDataUrl;
+  return '';
 }
 
 /**
@@ -312,7 +324,7 @@ export async function compressImageToWebP(file: File): Promise<{
     const img = await loadImageElement(objectUrl);
     const origW = img.naturalWidth || img.width || 720;
     const origH = img.naturalHeight || img.height || 720;
-    const previewThumbUrl = encodeTinyPreviewDataUrl(img, origW, origH, 3850, 144, true);
+    const previewThumbUrl = encodeTinyPreviewDataUrl(img, origW, origH, 5500, 112, true);
     const isStandardStaticFormat = /^image\/(png|jpeg|jpg)$/i.test(file.type || '');
 
     if (
@@ -514,8 +526,8 @@ export async function prepareAndUploadOverlayVideo(file: File): Promise<{
 
       const vw = video.videoWidth || 480;
       const vh = video.videoHeight || 480;
-      // ~3-4 KB ultra-lightweight preview thumbnail so Live Preview never hangs
-      thumbnailDataUrl = encodeTinyPreviewDataUrl(video, vw, vh, 3850, 144, true);
+      // Strictly ~5-6 KB lightweight preview thumbnail matching image overlays (full video only used for final render)
+      thumbnailDataUrl = encodeTinyPreviewDataUrl(video, vw, vh, 5500, 112, true);
     } catch {}
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -665,7 +677,8 @@ export function formatBytesCompact(bytes: number): string {
  */
 export function resolveOverlayIntervals(
   overlays: ImageOverlayItem[],
-  words: WordItem[]
+  words: WordItem[],
+  enforceNonOverlapping: boolean = false
 ): ResolvedOverlayPayload[] {
   if (!overlays || overlays.length === 0 || !words || words.length === 0) return [];
 
@@ -699,14 +712,39 @@ export function resolveOverlayIntervals(
       end: safeEnd,
       width: ov.width || 720,
       height: ov.height || 720,
+      ...(typeof ov.customX === 'number' && Number.isFinite(ov.customX) ? { customX: ov.customX } : {}),
+      ...(typeof ov.customY === 'number' && Number.isFinite(ov.customY) ? { customY: ov.customY } : {}),
+      ...(typeof ov.customScale === 'number' && Number.isFinite(ov.customScale) ? { customScale: ov.customScale } : {}),
+      ...(mediaType === 'video' && ov.removeGreenScreen
+        ? {
+            removeGreenScreen: true,
+            greenScreenSensitivity: Math.max(
+              0.02,
+              Math.min(0.45, Number(ov.greenScreenSensitivity ?? 0.08))
+            ),
+          }
+        : {}),
     });
   }
 
-  return resolved.sort((a, b) => a.start - b.start);
+  const sorted = resolved.sort((a, b) => a.start - b.start);
+  if (enforceNonOverlapping) {
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].start < sorted[i - 1].end) {
+        sorted[i].start = sorted[i - 1].end;
+        if (sorted[i].end <= sorted[i].start) {
+          sorted[i].end = Number((sorted[i].start + 0.12).toFixed(2));
+        }
+      }
+    }
+  }
+  return sorted;
 }
 
 /**
- * Computes consistent box geometry across preview & renderers.
+ * Computes consistent aspect-ratio-preserving box geometry across preview & renderers.
+ * Never forcibly zooms/crops media into the frame; preserves natural width:height aspect ratio
+ * and supports free drag positioning (customX/customY) and proportional resizing (customScale).
  */
 export function computeOverlayBox(
   frameW: number,
@@ -714,33 +752,188 @@ export function computeOverlayBox(
   imgW: number,
   imgH: number,
   size: OverlaySize,
-  position: OverlayPosition
+  position: OverlayPosition,
+  customX?: number,
+  customY?: number,
+  customScale?: number
 ): { x: number; y: number; w: number; h: number; isCover: boolean } {
-  if (size === 'fullscreen') {
-    return { x: 0, y: 0, w: frameW, h: frameH, isCover: true };
-  }
-
   const safeImgW = Math.max(1, imgW || 720);
   const safeImgH = Math.max(1, imgH || 720);
 
-  const maxWFrac = size === 'large' ? 0.78 : 0.48;
-  const maxHFrac = size === 'large' ? 0.56 : 0.38;
+  const maxWFrac = size === 'fullscreen' ? 1.0 : size === 'large' ? 0.78 : 0.48;
+  const maxHFrac = size === 'fullscreen' ? 1.0 : size === 'large' ? 0.56 : 0.38;
 
   const maxW = Math.round(frameW * maxWFrac);
   const maxH = Math.round(frameH * maxHFrac);
-  const scale = Math.min(maxW / safeImgW, maxH / safeImgH);
+  const baseFitScale = Math.min(maxW / safeImgW, maxH / safeImgH);
+  const userScale =
+    typeof customScale === 'number' && Number.isFinite(customScale)
+      ? Math.max(0.15, Math.min(2.5, customScale))
+      : 1.0;
 
-  const w = Math.max(2, Math.floor((safeImgW * scale) / 2) * 2);
-  const h = Math.max(2, Math.floor((safeImgH * scale) / 2) * 2);
-  const x = Math.max(0, Math.floor(((frameW - w) / 2) / 2) * 2);
+  const totalScale = baseFitScale * userScale;
+  const w = Math.max(24, Math.floor((safeImgW * totalScale) / 2) * 2);
+  const h = Math.max(24, Math.floor((safeImgH * totalScale) / 2) * 2);
+
+  let x = Math.floor(((frameW - w) / 2) / 2) * 2;
+  if (typeof customX === 'number' && Number.isFinite(customX)) {
+    const cx = Math.max(-0.2, Math.min(1.2, customX)) * frameW;
+    x = Math.floor((cx - w / 2) / 2) * 2;
+  }
 
   let y = Math.floor(((frameH - h) / 2) / 2) * 2;
-  if (position === 'top') {
+  if (typeof customY === 'number' && Number.isFinite(customY)) {
+    const cy = Math.max(-0.2, Math.min(1.2, customY)) * frameH;
+    y = Math.floor((cy - h / 2) / 2) * 2;
+  } else if (position === 'top' && size !== 'fullscreen') {
     y = Math.round(frameH * 0.10);
-  } else if (position === 'bottom') {
+    y = Math.max(0, Math.min(frameH - h, Math.floor(y / 2) * 2));
+  } else if (position === 'bottom' && size !== 'fullscreen') {
     y = Math.max(0, Math.round(frameH * 0.88 - h));
+    y = Math.max(0, Math.min(frameH - h, Math.floor(y / 2) * 2));
   }
-  y = Math.max(0, Math.min(frameH - h, Math.floor(y / 2) * 2));
 
   return { x, y, w, h, isCover: false };
+}
+
+const greenKeyedThumbCache = new Map<string, string>();
+
+/**
+ * Removes green screen background from a lightweight video preview thumbnail if green screen pixels are detected.
+ * Leaves non-green-screen thumbnails untouched and caches results to avoid repeated canvas work.
+ */
+export async function chromaKeyGreenThumbnail(
+  thumbUrl: string,
+  sensitivity: number = 0.08
+): Promise<string> {
+  if (!thumbUrl) return thumbUrl;
+  const sim = Math.max(0.02, Math.min(0.45, Number.isFinite(sensitivity) ? sensitivity : 0.08));
+  const cacheKey = `${thumbUrl}::sim=${sim.toFixed(2)}`;
+  const cached = greenKeyedThumbCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = 'anonymous';
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Thumbnail decode failed'));
+      el.src = thumbUrl;
+    });
+
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (w < 4 || h < 4) return thumbUrl;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return thumbUrl;
+
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    const sampleCoords: Array<[number, number]> = [
+      [Math.min(2, w - 1), Math.min(2, h - 1)],
+      [Math.max(0, w - 3), Math.min(2, h - 1)],
+      [Math.min(2, w - 1), Math.max(0, h - 3)],
+      [Math.max(0, w - 3), Math.max(0, h - 3)],
+    ];
+
+    let cornerSumR = 0;
+    let cornerSumG = 0;
+    let cornerSumB = 0;
+    let greenCornerCount = 0;
+
+    for (const [cx, cy] of sampleCoords) {
+      const idx = (cy * w + cx) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      if (g > r + 20 && g > b + 18 && g > 65) {
+        cornerSumR += r;
+        cornerSumG += g;
+        cornerSumB += b;
+        greenCornerCount++;
+      }
+    }
+
+    let kr = 0;
+    let kg = 225;
+    let kb = 0;
+    let hasGreenScreen = greenCornerCount > 0;
+
+    if (hasGreenScreen) {
+      kr = Math.round(cornerSumR / greenCornerCount);
+      kg = Math.round(cornerSumG / greenCornerCount);
+      kb = Math.round(cornerSumB / greenCornerCount);
+    } else {
+      let brightGreenCount = 0;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      const totalPixels = w * h;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        if (g > r + 35 && g > b + 35 && g > 85) {
+          brightGreenCount++;
+          sumR += r;
+          sumG += g;
+          sumB += b;
+        }
+      }
+      if (brightGreenCount >= Math.max(12, totalPixels * 0.015)) {
+        hasGreenScreen = true;
+        kr = Math.round(sumR / brightGreenCount);
+        kg = Math.round(sumG / brightGreenCount);
+        kb = Math.round(sumB / brightGreenCount);
+      }
+    }
+
+    let resultUrl = thumbUrl;
+    if (hasGreenScreen) {
+      const innerThresh = sim * 441.67;
+      const blendSpan = 0.08 * 441.67;
+      const outerThresh = innerThresh + blendSpan;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const maxRB = r > b ? r : b;
+        const greenDom = g - maxRB;
+        if (greenDom <= 10) continue;
+
+        const dr = r - kr;
+        const dg = g - kg;
+        const db = b - kb;
+        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+
+        if (dist <= innerThresh) {
+          data[i + 3] = 0;
+        } else if (dist < outerThresh) {
+          const factor = (dist - innerThresh) / Math.max(1, blendSpan);
+          data[i + 3] = Math.round(data[i + 3] * factor);
+          // Despill green fringe
+          data[i + 1] = Math.min(g, Math.round(maxRB + 10));
+        } else if (greenDom > 22 && dist < outerThresh + 45) {
+          data[i + 1] = Math.min(g, Math.round(maxRB + 14));
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      resultUrl = canvas.toDataURL('image/png');
+    }
+
+    if (greenKeyedThumbCache.size > 120) {
+      const firstKey = greenKeyedThumbCache.keys().next().value;
+      if (firstKey) greenKeyedThumbCache.delete(firstKey);
+    }
+    greenKeyedThumbCache.set(cacheKey, resultUrl);
+    return resultUrl;
+  } catch {
+    return thumbUrl;
+  }
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AiCaptionBlock, AiCaptionPlan, PreviewOverlayThumbItem } from '../types';
 import { RotateCw, AlertCircle } from 'lucide-react';
 import { DualScriptText } from './DualScriptText';
-import { PreviewOverlayLayer } from './PreviewOverlayLayer';
+import { PreviewOverlayLayer, OverlayTransformPatch } from './PreviewOverlayLayer';
 
 interface AiAnimatedPreviewProps {
   plan: AiCaptionPlan | null | undefined;
@@ -10,6 +10,7 @@ interface AiAnimatedPreviewProps {
   duration: number;
   videoThumbUrl?: string | null;
   overlays?: PreviewOverlayThumbItem[];
+  onOverlayTransformChange?: (id: string, patch: OverlayTransformPatch) => void;
   isPlaying: boolean;
   isAnalyzing: boolean;
   useLighting?: boolean;
@@ -17,6 +18,7 @@ interface AiAnimatedPreviewProps {
   emojiOverlay?: React.ReactNode;
   onRetryAnalyze?: () => void;
   onOpenAddCredits?: () => void;
+  onPausePreview?: () => void;
 }
 
 function resolvePreviewCoords(
@@ -373,6 +375,7 @@ export const AiAnimatedPreview: React.FC<AiAnimatedPreviewProps> = ({
   duration,
   videoThumbUrl,
   overlays,
+  onOverlayTransformChange,
   isPlaying,
   isAnalyzing,
   useLighting = false,
@@ -380,6 +383,7 @@ export const AiAnimatedPreview: React.FC<AiAnimatedPreviewProps> = ({
   emojiOverlay,
   onRetryAnalyze,
   onOpenAddCredits,
+  onPausePreview,
 }) => {
   const stageMaxWClass =
     aspectType === '16:9'
@@ -410,7 +414,7 @@ export const AiAnimatedPreview: React.FC<AiAnimatedPreviewProps> = ({
   const lastTsRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setCurrentTime(0);
+    setCurrentTime((prev) => (prev === 0 ? prev : 0));
     lastTsRef.current = null;
   }, [plan]);
 
@@ -547,6 +551,7 @@ export const AiAnimatedPreview: React.FC<AiAnimatedPreviewProps> = ({
   return (
     <div className="w-full flex flex-col items-center">
       <div
+        onClick={() => onPausePreview?.()}
         className={`relative ${stageAspectClass} w-full mx-auto rounded-2xl bg-gradient-to-b from-[#0e1626] to-[#080d17] border border-[#00f5d4]/30 overflow-hidden shadow-2xl flex flex-col justify-between p-3.5`}
       >
         {videoThumbUrl && (
@@ -566,10 +571,20 @@ export const AiAnimatedPreview: React.FC<AiAnimatedPreviewProps> = ({
           currentTime={currentTime}
           aspectType={aspectType}
           zIndexClass="z-[5]"
+          renderMode="media"
+        />
+        <PreviewOverlayLayer
+          overlays={overlays}
+          currentTime={currentTime}
+          aspectType={aspectType}
+          zIndexClass="z-[25]"
+          renderMode="controls"
+          onTransformChange={onOverlayTransformChange}
+          onInteractionStart={onPausePreview}
         />
         {emojiOverlay}
         {/* Live Timed Kinetic Stage */}
-        <div className="relative z-10 flex-1 w-full overflow-hidden">
+        <div className="pointer-events-none relative z-10 flex-1 w-full overflow-hidden">
         {activeBlocks.map((block) => {
           const { xPct, yPct, maxWidthPct } = resolvePreviewCoords(block, aspectType);
           const { opacity, transform, filter } = computeBlockTransform(block, currentTime);
@@ -853,7 +868,10 @@ export const AiAnimatedPreview: React.FC<AiAnimatedPreviewProps> = ({
           max={totalDur}
           step={0.05}
           value={Math.min(totalDur, currentTime)}
-          onChange={(e) => setCurrentTime(Number(e.target.value))}
+          onChange={(e) => {
+            onPausePreview?.();
+            setCurrentTime(Number(e.target.value));
+          }}
           className="flex-1 h-1 accent-[#00f5d4] cursor-pointer"
           aria-label="Preview timeline"
         />

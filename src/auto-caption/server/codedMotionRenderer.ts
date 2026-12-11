@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
-import { chromium, Browser } from 'playwright-core';
+import type { Browser } from 'playwright-core';
 import {
   MotionExplainerAutoDirectorConfig,
   MotionExplainerBox,
@@ -212,7 +212,16 @@ function inlineLocalPublicAssetsInHtml(html: string): string {
   );
 }
 
-export function detectChromiumExecutable(): string | null {
+async function loadPlaywrightChromium(): Promise<typeof import('playwright-core')['chromium'] | null> {
+  try {
+    const pw = await import('playwright-core');
+    return pw?.chromium || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function detectChromiumExecutable(): Promise<string | null> {
   const envCandidates = [
     process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     process.env.CHROMIUM_PATH,
@@ -235,7 +244,8 @@ export function detectChromiumExecutable(): string | null {
   }
 
   try {
-    const pwExec = chromium.executablePath();
+    const chromium = await loadPlaywrightChromium();
+    const pwExec = chromium?.executablePath();
     if (pwExec && fs.existsSync(pwExec)) return pwExec;
   } catch {
     // Playwright browser not downloaded
@@ -370,10 +380,11 @@ export async function prepareCodedMotionOverlays(params: {
     return { overlays, renderedSceneIds, chromiumAvailable: false };
   }
 
-  const executablePath = detectChromiumExecutable();
-  if (!executablePath) {
+  const chromium = await loadPlaywrightChromium();
+  const executablePath = await detectChromiumExecutable();
+  if (!chromium || !executablePath) {
     console.warn(
-      '[CodedMotionRenderer] Chromium binary not found on server; falling back to structured ASS + icon renderer.'
+      '[CodedMotionRenderer] Chromium binary or playwright-core not found on server; falling back to structured ASS + icon renderer.'
     );
     return { overlays, renderedSceneIds, chromiumAvailable: false };
   }

@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { WordItem, SubtitleStyle, NotePaperColor, PreviewOverlayThumbItem } from '../types';
-import { Play, Pause, RotateCcw } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import {
   drawDualScriptCanvasText,
   measureDualScriptCanvasText,
 } from '../utils/englishFontHelper';
-import { PreviewOverlayLayer } from './PreviewOverlayLayer';
+import { PreviewOverlayLayer, OverlayTransformPatch } from './PreviewOverlayLayer';
 
 interface NoteRollPreviewProps {
   words: WordItem[];
@@ -13,6 +13,7 @@ interface NoteRollPreviewProps {
   aspectRatio: '9:16' | '16:9' | '1:1' | '4:5';
   videoThumbUrl?: string | null;
   overlays?: PreviewOverlayThumbItem[];
+  onOverlayTransformChange?: (id: string, patch: OverlayTransformPatch) => void;
   isPlaying?: boolean;
   onPlayingChange?: (playing: boolean) => void;
 }
@@ -360,11 +361,12 @@ export const NoteRollPreview: React.FC<NoteRollPreviewProps> = ({
   aspectRatio,
   videoThumbUrl,
   overlays,
+  onOverlayTransformChange,
   isPlaying: externalIsPlaying,
   onPlayingChange,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [internalIsPlaying, setInternalIsPlaying] = useState(true);
+  const [internalIsPlaying, setInternalIsPlaying] = useState(false);
   const isPlaying = externalIsPlaying ?? internalIsPlaying;
   const setIsPlaying = (next: boolean) => {
     setInternalIsPlaying(next);
@@ -501,6 +503,8 @@ export const NoteRollPreview: React.FC<NoteRollPreviewProps> = ({
     animId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animId);
   }, [isPlaying, totalDuration]);
+
+  const hasOverlayBackdrop = Boolean(overlays && overlays.length > 0);
 
   // Main Canvas Render (9:16 Single-Paper Mode, 1:1 locked font size with server FFmpeg/libass)
   useEffect(() => {
@@ -1032,11 +1036,12 @@ export const NoteRollPreview: React.FC<NoteRollPreviewProps> = ({
 
       ctx.restore();
     }
-  }, [chunks, currentTime, style, words, paperTheme, isDarkTheme, isFlyMode, isPageFlipMode, videoThumbUrl, overlays]);
+  }, [chunks, currentTime, style, words, paperTheme, isDarkTheme, isFlyMode, isPageFlipMode, videoThumbUrl, hasOverlayBackdrop]);
 
   return (
     <div className="flex flex-col items-center w-full">
       <div
+        onClick={() => setIsPlaying(false)}
         className="relative aspect-[9/16] max-w-[260px] w-full mx-auto rounded-2xl overflow-hidden border border-slate-800 bg-[#080d17] shadow-2xl glow-cyan-sm transition-all duration-300"
       >
         {videoThumbUrl && (
@@ -1056,24 +1061,25 @@ export const NoteRollPreview: React.FC<NoteRollPreviewProps> = ({
           currentTime={currentTime}
           aspectType={aspectRatio}
           zIndexClass="z-[5]"
+          renderMode="media"
         />
-        <canvas ref={canvasRef} className="relative z-10 w-full h-full block" />
+        <canvas ref={canvasRef} className="relative z-10 w-full h-full block pointer-events-none" />
+        <PreviewOverlayLayer
+          overlays={overlays}
+          currentTime={currentTime}
+          aspectType={aspectRatio}
+          zIndexClass="z-[25]"
+          renderMode="controls"
+          onTransformChange={onOverlayTransformChange}
+          onInteractionStart={() => setIsPlaying(false)}
+        />
       </div>
 
       {/* Compact Playback Scrubber */}
-      <div className="w-full max-w-[260px] mt-3 p-2 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center gap-3">
-        <button
-          type="button"
-          onClick={() => setIsPlaying(!isPlaying)}
-          className="p-1.5 rounded-lg bg-[#00f5d4]/20 border border-[#00f5d4]/40 text-[#00f5d4] hover:bg-[#00f5d4]/30 transition-colors cursor-pointer"
-        >
-          {isPlaying ? (
-            <Pause className="w-3.5 h-3.5" />
-          ) : (
-            <Play className="w-3.5 h-3.5 fill-current" />
-          )}
-        </button>
-
+      <div className="w-full max-w-[260px] mt-2.5 px-1 flex items-center gap-2">
+        <span className="text-[10px] font-mono text-slate-400 tabular-nums w-8">
+          {currentTime.toFixed(1)}s
+        </span>
         <input
           type="range"
           min={0}
@@ -1084,15 +1090,19 @@ export const NoteRollPreview: React.FC<NoteRollPreviewProps> = ({
             setIsPlaying(false);
             setCurrentTime(parseFloat(e.target.value));
           }}
-          className="flex-1 accent-[#00f5d4] cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+          className="flex-1 accent-[#00f5d4] cursor-pointer h-1 bg-slate-800 rounded-lg"
+          aria-label="Preview timeline"
         />
-
         <button
           type="button"
-          onClick={() => setCurrentTime(0)}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-800 transition-colors cursor-pointer"
+          onClick={() => {
+            setIsPlaying(false);
+            setCurrentTime(0);
+          }}
+          title="Restart preview"
+          className="p-1 rounded-lg text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-800 transition-colors cursor-pointer"
         >
-          <RotateCcw className="w-3.5 h-3.5" />
+          <RotateCcw className="w-3 h-3" />
         </button>
       </div>
     </div>

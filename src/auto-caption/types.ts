@@ -545,6 +545,7 @@ export interface ImageOverlayItem {
   name: string;
   dataUrl: string; // Full-res WebP/PNG/JPG dataUrl (image) or tiny preview thumbnail (video)
   previewThumbUrl?: string; // Ultra-lightweight ~3-4 KB thumbnail strictly for Live Preview
+  videoUrl?: string; // Local blob URL or stream endpoint for video preview playback
   overlayVideoId?: string; // Server temp ID for uploaded compressed video clip
   duration?: number; // Clip duration in seconds (for video overlays, <= 3.0s)
   fileHash: string;
@@ -556,6 +557,11 @@ export interface ImageOverlayItem {
   position: OverlayPosition;
   animation?: OverlayAnimation; // Combined In & Out animation style
   color: string;
+  customX?: number; // Normalized center X (0..1) on preview/render canvas
+  customY?: number; // Normalized center Y (0..1) on preview/render canvas
+  customScale?: number; // Scale multiplier (0.15..2.5) preserving natural aspect ratio
+  removeGreenScreen?: boolean; // Optional chroma-key green screen removal for video clips
+  greenScreenSensitivity?: number; // Chroma-key similarity sensitivity (0.02..0.42, default 0.08 = 8%)
 }
 
 export interface PreviewOverlayThumbItem {
@@ -569,6 +575,11 @@ export interface PreviewOverlayThumbItem {
   end: number;
   width: number;
   height: number;
+  customX?: number;
+  customY?: number;
+  customScale?: number;
+  removeGreenScreen?: boolean;
+  greenScreenSensitivity?: number;
 }
 
 export interface ResolvedOverlayPayload {
@@ -584,6 +595,11 @@ export interface ResolvedOverlayPayload {
   end: number;
   width: number;
   height: number;
+  customX?: number;
+  customY?: number;
+  customScale?: number;
+  removeGreenScreen?: boolean;
+  greenScreenSensitivity?: number;
 }
 
 export interface ExplainerAssetGenerateRequest {
