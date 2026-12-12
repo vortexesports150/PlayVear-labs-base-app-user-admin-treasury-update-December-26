@@ -418,6 +418,19 @@ function darkenHexFor3d(hex: string, factor: number): string {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
+function get3dExtrudeColorsBGR(hex: string, shadeFactor: number): string {
+  const clean = (hex.replace('#', '') + '000000').slice(0, 6);
+  const r = parseInt(clean.slice(0, 2), 16) || 0;
+  const g = parseInt(clean.slice(2, 4), 16) || 0;
+  const b = parseInt(clean.slice(4, 6), 16) || 0;
+  const isDark = r < 40 && g < 40 && b < 40;
+  if (isDark) {
+    const lift = Math.max(0.18, Math.min(0.85, shadeFactor));
+    return hexToAssColor(darkenHexFor3d('#7A889B', lift));
+  }
+  return hexToAssColor(darkenHexFor3d(hex, shadeFactor));
+}
+
 /**
  * Generates ASS subtitles for Top Headline mode (1 Month Access Pass):
  * - Positioned firmly at the top of the screen across 9:16, 16:9, and 1:1
@@ -436,14 +449,6 @@ export function generateTopHeadlineAssSubtitles(
   const textBGR = hexToAssColor(textHex);
   const outlineBGR = hexToAssColor(style.outlineColor || '#05070D');
   const glowBGR = hexToAssColor(style.glowColor || '#00F5D4');
-
-  const cleanTextHex = (textHex.replace('#', '') + '000000').slice(0, 6);
-  const isDarkText =
-    parseInt(cleanTextHex.slice(0, 2), 16) < 40 &&
-    parseInt(cleanTextHex.slice(2, 4), 16) < 40 &&
-    parseInt(cleanTextHex.slice(4, 6), 16) < 40;
-  const extrudeMidBGR = hexToAssColor(isDarkText ? '#475569' : darkenHexFor3d(textHex, 0.52));
-  const extrudeDeepBGR = hexToAssColor(isDarkText ? '#1e293b' : darkenHexFor3d(textHex, 0.28));
 
   const isLandscape = videoWidth > videoHeight;
   const shortSideScale = Math.min(videoWidth, videoHeight) / 1080;
@@ -494,13 +499,13 @@ export function generateTopHeadlineAssSubtitles(
 
   const posX = Math.round(videoWidth / 2);
   const posY = Math.round(videoHeight * (isLandscape ? 0.08 : 0.075));
-  const tiltTag = is3d ? '\\frx10\\fry-4' : '';
+  const tiltTag = is3d ? `\\org(${posX},${posY})\\frx14\\fry-6` : '';
   const posTag = `{\\an8\\pos(${posX},${posY})${tiltTag}}`;
 
-  const strokeWidth = outlinePx === 0 ? 0 : Math.max(1, Math.round(outlinePx * 1.45 * shortSideScale));
+  const strokeWidth = outlinePx === 0 ? 0 : Math.max(1, Math.round(outlinePx * 1.35 * shortSideScale));
   const textShadow = outlinePx === 0 || is3d ? 0 : 2;
-  const glowBorder = glowPx === 0 ? 0 : Math.max(2, Math.round((outlinePx * 1.35 + glowPx * 0.85) * shortSideScale));
-  const glowBlurBase = glowPx === 0 ? 0 : Math.max(2, Math.round(glowPx * 0.95 * shortSideScale));
+  const glowBorder = glowPx === 0 ? 0 : Math.max(2, Math.round((outlinePx * 1.2 + glowPx * 0.8) * shortSideScale));
+  const glowBlurBase = glowPx === 0 ? 0 : Math.max(2, Math.round(glowPx * 0.9 * shortSideScale));
 
   let events = '';
 
@@ -520,6 +525,14 @@ export function generateTopHeadlineAssSubtitles(
       maxEstWidth > maxAllowedW && maxEstWidth > 0
         ? Math.max(24, Math.round(baseFontSize * (maxAllowedW / maxEstWidth)))
         : baseFontSize;
+
+    const maxExtrudeDx = is3d ? Math.max(7, Math.round(lineFontSize * 0.105)) : 0;
+    const maxExtrudeDy = is3d ? Math.max(9, Math.round(lineFontSize * 0.13)) : 0;
+    const extrudeSlices = is3d
+      ? Math.max(6, Math.min(12, Math.round(Math.max(maxExtrudeDx, maxExtrudeDy) / 1.75)))
+      : 0;
+    const extrudeSliceBord = strokeWidth > 0 ? Math.max(1, Math.round(strokeWidth * 0.94)) : 0;
+    const extrudeBackBord = strokeWidth + Math.max(2, Math.round(2.5 * shortSideScale));
 
     group.forEach((currentActiveWord, wIdx) => {
       const startSec = currentActiveWord.start;
@@ -552,8 +565,8 @@ export function generateTopHeadlineAssSubtitles(
 
       // Layer 0: Soft glowing halo in user's chosen Glow Color & Glow Size (when glowPx > 0)
       if (glowPx > 0) {
-        const glowOffsetX = is3d ? Math.round(4 * 2.1 * shortSideScale) : 0;
-        const glowOffsetY = is3d ? Math.round(4 * 2.7 * shortSideScale) : 0;
+        const glowOffsetX = is3d ? maxExtrudeDx : 0;
+        const glowOffsetY = is3d ? maxExtrudeDy : 0;
         const glowPosTag = `{\\an8\\pos(${posX + glowOffsetX},${posY + glowOffsetY})${tiltTag}}`;
         const glowLine = lines
           .map((lw) =>
@@ -562,10 +575,10 @@ export function generateTopHeadlineAssSubtitles(
                 const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
                 const isAct = w.id === currentActiveWord.id;
                 const scale = isAct ? '106' : '100';
-                const gAlpha = isAct ? '28' : '64';
-                const gBlur = isAct ? Math.round(glowBlurBase * 1.3) : glowBlurBase;
-                const gBord = isAct ? glowBorder + Math.max(2, Math.round(glowPx * 0.25)) : glowBorder;
-                return `{\\fs${lineFontSize}\\1c&H${glowBGR}&\\3c&H${glowBGR}&\\4c&H${glowBGR}&\\1a&HA8&\\3a&H${gAlpha}&\\4a&H${gAlpha}&\\bord${gBord}\\shad0\\blur${gBlur}\\fscx${scale}\\fscy${scale}}${cleanText}`;
+                const gAlpha = isAct ? '38' : '6E';
+                const gBlur = isAct ? Math.round(glowBlurBase * 1.25) : glowBlurBase;
+                const gBord = isAct ? glowBorder + Math.max(2, Math.round(glowPx * 0.22)) : glowBorder;
+                return `{\\fs${lineFontSize}\\1c&H${glowBGR}&\\3c&H${glowBGR}&\\4c&H${glowBGR}&\\1a&HB4&\\3a&H${gAlpha}&\\4a&H${gAlpha}&\\bord${gBord}\\shad0\\blur${gBlur}\\fscx${scale}\\fscy${scale}}${cleanText}`;
               })
               .join(' ')
           )
@@ -573,15 +586,32 @@ export function generateTopHeadlineAssSubtitles(
         events += `Dialogue: 0,${start},${end},HeadlineGlow,,0,0,0,,${glowPosTag}${glowLine}\n`;
       }
 
-      // Layers 1..4: PowerPoint-style 3D depth extrusion stack when topHeadline3d is checked
+      // Layers 1..(extrudeSlices+1): Dense shaded 3D depth extrusion + dark outer back contour
       if (is3d) {
-        const extrudeSteps = [4, 3, 2, 1];
-        const extrudeBord = strokeWidth > 0 ? strokeWidth : Math.max(1, Math.round(1.5 * shortSideScale));
-        for (const step of extrudeSteps) {
-          const dx = Math.max(1, Math.round(step * 2.1 * shortSideScale));
-          const dy = Math.max(1, Math.round(step * 2.7 * shortSideScale));
-          const layerNum = 5 - step;
-          const depthFillBGR = step >= 3 ? extrudeDeepBGR : extrudeMidBGR;
+        const backRimDx = maxExtrudeDx + Math.max(2, Math.round(2.5 * shortSideScale));
+        const backRimDy = maxExtrudeDy + Math.max(2, Math.round(3.0 * shortSideScale));
+        const backRimPosTag = `{\\an8\\pos(${posX + backRimDx},${posY + backRimDy})${tiltTag}}`;
+        const backRimLine = lines
+          .map((lw) =>
+            lw
+              .map((w) => {
+                const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
+                const isAct = w.id === currentActiveWord.id;
+                const scale = isAct ? '106' : '100';
+                return `{\\fs${lineFontSize}\\1c&H${outlineBGR}&\\3c&H${outlineBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H00&\\bord${extrudeBackBord}\\shad0\\blur1\\fscx${scale}\\fscy${scale}}${cleanText}`;
+              })
+              .join(' ')
+          )
+          .join('\\N');
+        events += `Dialogue: 1,${start},${end},HeadlineText,,0,0,0,,${backRimPosTag}${backRimLine}\n`;
+
+        for (let step = extrudeSlices; step >= 1; step--) {
+          const t = step / extrudeSlices;
+          const dx = Math.max(1, Math.round(t * maxExtrudeDx));
+          const dy = Math.max(1, Math.round(t * maxExtrudeDy));
+          const layerNum = 2 + (extrudeSlices - step);
+          const shadeFactor = 0.72 - t * 0.48;
+          const depthFillBGR = get3dExtrudeColorsBGR(textHex, shadeFactor);
           const extrudePosTag = `{\\an8\\pos(${posX + dx},${posY + dy})${tiltTag}}`;
           const extrudeLine = lines
             .map((lw) =>
@@ -590,7 +620,7 @@ export function generateTopHeadlineAssSubtitles(
                   const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
                   const isAct = w.id === currentActiveWord.id;
                   const scale = isAct ? '106' : '100';
-                  return `{\\fs${lineFontSize}\\1c&H${depthFillBGR}&\\3c&H${outlineBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H00&\\bord${extrudeBord}\\shad0\\blur0\\fscx${scale}\\fscy${scale}}${cleanText}`;
+                  return `{\\fs${lineFontSize}\\1c&H${depthFillBGR}&\\3c&H${depthFillBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H00&\\bord${extrudeSliceBord}\\shad0\\blur0\\fscx${scale}\\fscy${scale}}${cleanText}`;
                 })
                 .join(' ')
             )
@@ -599,8 +629,8 @@ export function generateTopHeadlineAssSubtitles(
         }
       }
 
-      // Front Face (Layer 5 when 3D, Layer 1 otherwise): Crisp solid Text Color with user Outline
-      const frontLayer = is3d ? 5 : 1;
+      // Front Face: Crisp solid Text Color with user Outline
+      const frontLayer = is3d ? 2 + extrudeSlices : 1;
       const textLine = lines
         .map((lw) =>
           lw
@@ -699,21 +729,13 @@ export function generateGreenScreenAssSubtitles(
   const outlineBGR = hexToAssColor(outlineHex);
   const glowBGR = hexToAssColor(glowHex);
 
-  const cleanTextHex = (textHex.replace('#', '') + '000000').slice(0, 6);
-  const isDarkText =
-    parseInt(cleanTextHex.slice(0, 2), 16) < 40 &&
-    parseInt(cleanTextHex.slice(2, 4), 16) < 40 &&
-    parseInt(cleanTextHex.slice(4, 6), 16) < 40;
-  const extrudeMidBGR = hexToAssColor(isDarkText ? '#475569' : darkenHexFor3d(textHex, 0.54));
-  const extrudeDeepBGR = hexToAssColor(isDarkText ? '#1e293b' : darkenHexFor3d(textHex, 0.28));
-
   const shortSideScale = Math.min(videoWidth, videoHeight) / 1080;
   const sliderSize = Math.max(80, Math.min(130, Number(style.fontSize) || 88));
   const baseFontSize = Math.max(80, Math.round(sliderSize * shortSideScale * 2.15));
 
   const outlinePx = Math.max(2, Math.min(18, Number(style.outlineWidth ?? 6)));
   const glowPx = Math.max(6, Math.min(36, Number(style.glowSize ?? 18)));
-  const strokeWidth = Math.max(3, Math.round(outlinePx * 1.45 * shortSideScale));
+  const strokeWidth = Math.max(3, Math.round(outlinePx * 1.35 * shortSideScale));
 
   const deduplicated: WordItem[] = [];
   for (let i = 0; i < words.length; i++) {
@@ -751,21 +773,22 @@ export function generateGreenScreenAssSubtitles(
   }
 
   const groups = groupGreenScreenWords(normalizedWords);
-  const yPct = Math.max(18, Math.min(76, Number(style.greenScreenYPercent ?? 36)));
+  const defaultYPct = style.animationMode === 'text_3d' ? 68 : 36;
+  const yPct = Math.max(14, Math.min(86, Number(style.greenScreenYPercent ?? defaultYPct)));
   const xPct = Math.max(10, Math.min(90, Number(style.greenScreenTextXPercent ?? 50)));
   const posX = Math.round(videoWidth * (xPct / 100));
   const posY = Math.round(videoHeight * (yPct / 100));
-  const tiltTag = '\\frx8\\fry-4';
+  const tiltTag = `\\org(${posX},${posY})\\frx14\\fry-7`;
 
-  const wideBordMin = strokeWidth + Math.max(7, Math.round(glowPx * 0.55 * shortSideScale));
-  const wideBordMax = wideBordMin + Math.max(5, Math.round(glowPx * 0.4 * shortSideScale));
-  const wideBlurMin = Math.max(8, Math.round(glowPx * 0.72 * shortSideScale));
-  const wideBlurMax = wideBlurMin + Math.max(6, Math.round(glowPx * 0.45 * shortSideScale));
+  const wideBordMin = strokeWidth + Math.max(6, Math.round(glowPx * 0.5 * shortSideScale));
+  const wideBordMax = wideBordMin + Math.max(4, Math.round(glowPx * 0.35 * shortSideScale));
+  const wideBlurMin = Math.max(7, Math.round(glowPx * 0.68 * shortSideScale));
+  const wideBlurMax = wideBlurMin + Math.max(5, Math.round(glowPx * 0.42 * shortSideScale));
 
-  const tightBordMin = strokeWidth + Math.max(3, Math.round(glowPx * 0.28 * shortSideScale));
-  const tightBordMax = tightBordMin + Math.max(2, Math.round(glowPx * 0.2 * shortSideScale));
-  const tightBlurMin = Math.max(4, Math.round(glowPx * 0.36 * shortSideScale));
-  const tightBlurMax = tightBlurMin + Math.max(2, Math.round(glowPx * 0.22 * shortSideScale));
+  const tightBordMin = strokeWidth + Math.max(2, Math.round(glowPx * 0.24 * shortSideScale));
+  const tightBordMax = tightBordMin + Math.max(2, Math.round(glowPx * 0.18 * shortSideScale));
+  const tightBlurMin = Math.max(3, Math.round(glowPx * 0.34 * shortSideScale));
+  const tightBlurMax = tightBlurMin + Math.max(2, Math.round(glowPx * 0.2 * shortSideScale));
 
   let events = '';
 
@@ -797,6 +820,12 @@ export function generateGreenScreenAssSubtitles(
       maxEstWidth > maxAllowedW && maxEstWidth > 0
         ? Math.max(Math.round(72 * shortSideScale), Math.round(baseFontSize * (maxAllowedW / maxEstWidth)))
         : baseFontSize;
+
+    const maxExtrudeDx = Math.max(9, Math.round(lineFontSize * 0.105));
+    const maxExtrudeDy = Math.max(11, Math.round(lineFontSize * 0.13));
+    const extrudeSlices = Math.max(7, Math.min(13, Math.round(Math.max(maxExtrudeDx, maxExtrudeDy) / 1.75)));
+    const extrudeSliceBord = Math.max(2, Math.round(strokeWidth * 0.94));
+    const extrudeBackBord = strokeWidth + Math.max(2, Math.round(2.8 * shortSideScale));
 
     const groupStartSec = group[0].start;
 
@@ -843,13 +872,13 @@ export function generateGreenScreenAssSubtitles(
       const fadeTag = fadIn > 0 || fadOut > 0 ? `\\fad(${fadIn},${fadOut})` : '';
 
       const widePulseTags = gsBuildWavePulseTags(sliceDurMs, 340, slicePhaseMs, (w) => {
-        const a = gsToAssAlphaHex(gsLerpNum(0x9A, 0x34, w));
+        const a = gsToAssAlphaHex(gsLerpNum(0xA4, 0x42, w));
         const b = Math.round(gsLerpNum(wideBordMin, wideBordMax, w));
         const bl = Math.round(gsLerpNum(wideBlurMin, wideBlurMax, w));
         return `\\3a&H${a}&\\bord${b}\\blur${bl}`;
       });
       const tightPulseTags = gsBuildWavePulseTags(sliceDurMs, 340, slicePhaseMs + 60, (w) => {
-        const a = gsToAssAlphaHex(gsLerpNum(0x6E, 0x12, w));
+        const a = gsToAssAlphaHex(gsLerpNum(0x7C, 0x24, w));
         const b = Math.round(gsLerpNum(tightBordMin, tightBordMax, w));
         const bl = Math.round(gsLerpNum(tightBlurMin, tightBlurMax, w));
         return `\\3a&H${a}&\\bord${b}\\blur${bl}`;
@@ -857,15 +886,15 @@ export function generateGreenScreenAssSubtitles(
 
       // Layer 0 & Layer 1: Volumetric Breathing & Electric Rim Animated Lighting
       const buildLightingStr = (pulseTags: string, isOuter: boolean) => {
-        const innerTextAlpha = isOuter ? 'B8' : '82';
+        const innerTextAlpha = isOuter ? 'C4' : '96';
         return lines
           .map((lw) =>
             lw
               .map((w) => {
                 const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
                 const isAct = w.id === currentActiveWord.id;
-                const wordGlow = isAct ? hexToAssColor(activeHex) : glowBGR;
-                const scaleTag = !isInSlice && isAct ? '\\fscx106\\fscy106' : '\\fscx102\\fscy102';
+                const wordGlow = isAct ? activeBGR : glowBGR;
+                const scaleTag = !isInSlice ? (isAct ? '\\fscx106\\fscy106' : '\\fscx100\\fscy100') : '';
                 return `{\\fs${lineFontSize}\\1c&H${wordGlow}&\\3c&H${wordGlow}&\\4c&H${wordGlow}&\\1a&H${innerTextAlpha}&\\4a&H88&\\shad0${pulseTags}${scaleTag}}${cleanText}`;
               })
               .join(' ')
@@ -873,18 +902,34 @@ export function generateGreenScreenAssSubtitles(
           .join('\\N');
       };
 
-      const glowDx = Math.round(4 * 2.4 * shortSideScale);
-      const glowDy = Math.round(4 * 3.0 * shortSideScale);
-      events += `Dialogue: 0,${start},${end},GsGlow,,0,0,0,,{\\an5\\pos(${posX + glowDx},${posY + glowDy})${tiltTag}${fadeTag}${popInTag}}${buildLightingStr(widePulseTags, true)}\n`;
+      events += `Dialogue: 0,${start},${end},GsGlow,,0,0,0,,{\\an5\\pos(${posX + maxExtrudeDx},${posY + maxExtrudeDy})${tiltTag}${fadeTag}${popInTag}}${buildLightingStr(widePulseTags, true)}\n`;
       events += `Dialogue: 1,${start},${end},GsGlow,,0,0,0,,{\\an5\\pos(${posX},${posY})${tiltTag}${fadeTag}${popInTag}}${buildLightingStr(tightPulseTags, false)}\n`;
 
-      // Layers 2..5: Heavy 4-Layer 3D Depth Extrusion Stack
-      const extrudeSteps = [4, 3, 2, 1];
-      for (const step of extrudeSteps) {
-        const dx = Math.max(1, Math.round(step * 2.4 * shortSideScale));
-        const dy = Math.max(1, Math.round(step * 3.0 * shortSideScale));
-        const layerNum = 6 - step; // 2, 3, 4, 5
-        const depthFillBGR = step >= 3 ? extrudeDeepBGR : extrudeMidBGR;
+      // Layer 2: Crisp dark back rim framing the deepest edge of the 3D extrusion block
+      const backRimDx = maxExtrudeDx + Math.max(2, Math.round(2.5 * shortSideScale));
+      const backRimDy = maxExtrudeDy + Math.max(2, Math.round(3.0 * shortSideScale));
+      const backRimPosTag = `{\\an5\\pos(${posX + backRimDx},${posY + backRimDy})${tiltTag}${fadeTag}${popInTag}}`;
+      const backRimLine = lines
+        .map((lw) =>
+          lw
+            .map((w) => {
+              const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
+              const isAct = w.id === currentActiveWord.id;
+              const scaleTag = !isInSlice ? (isAct ? '\\fscx106\\fscy106' : '\\fscx100\\fscy100') : '';
+              return `{\\fs${lineFontSize}\\1c&H${outlineBGR}&\\3c&H${outlineBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H00&\\bord${extrudeBackBord}\\shad0\\blur1${scaleTag}}${cleanText}`;
+            })
+            .join(' ')
+        )
+        .join('\\N');
+      events += `Dialogue: 2,${start},${end},GsText,,0,0,0,,${backRimPosTag}${backRimLine}\n`;
+
+      // Layers 3..(2+extrudeSlices): Dense smooth shaded 3D extrusion stack
+      for (let step = extrudeSlices; step >= 1; step--) {
+        const t = step / extrudeSlices;
+        const dx = Math.max(1, Math.round(t * maxExtrudeDx));
+        const dy = Math.max(1, Math.round(t * maxExtrudeDy));
+        const layerNum = 3 + (extrudeSlices - step);
+        const shadeFactor = 0.72 - t * 0.48;
         const extrudePosTag = `{\\an5\\pos(${posX + dx},${posY + dy})${tiltTag}${fadeTag}${popInTag}}`;
         const extrudeLine = lines
           .map((lw) =>
@@ -892,8 +937,10 @@ export function generateGreenScreenAssSubtitles(
               .map((w) => {
                 const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
                 const isAct = w.id === currentActiveWord.id;
-                const scaleTag = !isInSlice && isAct ? '\\fscx106\\fscy106' : '\\fscx102\\fscy102';
-                return `{\\fs${lineFontSize}\\1c&H${depthFillBGR}&\\3c&H${outlineBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H00&\\bord${strokeWidth}\\shad0\\blur0${scaleTag}}${cleanText}`;
+                const faceSourceHex = isAct ? activeHex : textHex;
+                const depthFillBGR = get3dExtrudeColorsBGR(faceSourceHex, shadeFactor);
+                const scaleTag = !isInSlice ? (isAct ? '\\fscx106\\fscy106' : '\\fscx100\\fscy100') : '';
+                return `{\\fs${lineFontSize}\\1c&H${depthFillBGR}&\\3c&H${depthFillBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H00&\\bord${extrudeSliceBord}\\shad0\\blur0${scaleTag}}${cleanText}`;
               })
               .join(' ')
           )
@@ -901,7 +948,8 @@ export function generateGreenScreenAssSubtitles(
         events += `Dialogue: ${layerNum},${start},${end},GsText,,0,0,0,,${extrudePosTag}${extrudeLine}\n`;
       }
 
-      // Layer 6: Front Bold 3D Face + Active Spoken Word Highlight
+      // Top Layer: Front Bold 3D Face + Active Spoken Word Highlight
+      const frontLayer = 3 + extrudeSlices;
       const frontPosTag = `{\\an5\\pos(${posX},${posY})${tiltTag}${fadeTag}${popInTag}}`;
       const frontLine = lines
         .map((lw) =>
@@ -910,13 +958,13 @@ export function generateGreenScreenAssSubtitles(
               const cleanText = formatAssWordWithEnglishFont(w.word, style.fontFamily, escapeAssText);
               const isAct = w.id === currentActiveWord.id;
               const faceColorBGR = isAct ? activeBGR : textBGR;
-              const scaleTag = !isInSlice && isAct ? '\\fscx106\\fscy106' : '\\fscx102\\fscy102';
-              return `{\\fs${lineFontSize}\\1c&H${faceColorBGR}&\\3c&H${outlineBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H38&\\bord${strokeWidth}\\shad2\\xshad0\\yshad2\\blur0${scaleTag}}${cleanText}`;
+              const scaleTag = !isInSlice ? (isAct ? '\\fscx106\\fscy106' : '\\fscx100\\fscy100') : '';
+              return `{\\fs${lineFontSize}\\1c&H${faceColorBGR}&\\3c&H${outlineBGR}&\\4c&H${outlineBGR}&\\1a&H00&\\3a&H00&\\4a&H38&\\bord${strokeWidth}\\shad0\\blur0${scaleTag}}${cleanText}`;
             })
             .join(' ')
         )
         .join('\\N');
-      events += `Dialogue: 6,${start},${end},GsText,,0,0,0,,${frontPosTag}${frontLine}\n`;
+      events += `Dialogue: ${frontLayer},${start},${end},GsText,,0,0,0,,${frontPosTag}${frontLine}\n`;
     });
   });
 
@@ -928,8 +976,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: GsText,${style.fontFamily},${baseFontSize},&H00${textBGR},&H00${activeBGR},&H00${outlineBGR},&H80${outlineBGR},1,0,0,0,102,100,0,0,1,${strokeWidth},2,5,40,40,40,1
-Style: GsGlow,${style.fontFamily},${baseFontSize},&H80${glowBGR},&H80${glowBGR},&H40${glowBGR},&H80${glowBGR},1,0,0,0,102,100,0,0,1,${wideBordMin},0,5,40,40,40,1
+Style: GsText,${style.fontFamily},${baseFontSize},&H00${textBGR},&H00${activeBGR},&H00${outlineBGR},&H80${outlineBGR},1,0,0,0,100,100,0,0,1,${strokeWidth},0,5,40,40,40,1
+Style: GsGlow,${style.fontFamily},${baseFontSize},&H80${glowBGR},&H80${glowBGR},&H40${glowBGR},&H80${glowBGR},1,0,0,0,100,100,0,0,1,${wideBordMin},0,5,40,40,40,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

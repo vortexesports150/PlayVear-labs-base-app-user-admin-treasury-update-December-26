@@ -300,9 +300,9 @@ export async function generateTinyOverlayThumbnail(
 }
 
 /**
- * Preserves normal crisp overlay images (<= 1.2 MB and <= 1920px) in their original format with zero loss.
- * Only downscales/optimizes oversized camera photos (> 1.2 MB or > 1920px) to 1080p HD WebP (<= 850 KB)
- * so 8 simultaneous images stay safely under Cloud Run's 32 MB request body limit & browser RAM.
+ * Preserves uploaded background and overlay images (PNG, JPEG, WebP) at 100% original
+ * resolution, pixel data, and format with zero resizing or lossy re-compression.
+ * Non-standard image formats fall back to full-resolution lossless PNG.
  */
 export async function compressImageToWebP(file: File): Promise<{
   dataUrl: string;
@@ -325,13 +325,11 @@ export async function compressImageToWebP(file: File): Promise<{
     const origW = img.naturalWidth || img.width || 720;
     const origH = img.naturalHeight || img.height || 720;
     const previewThumbUrl = encodeTinyPreviewDataUrl(img, origW, origH, 5500, 112, true);
-    const isStandardStaticFormat = /^image\/(png|jpeg|jpg)$/i.test(file.type || '');
+    const isStandardImage =
+      /^image\/(png|jpeg|jpg|webp)$/i.test(file.type || '') ||
+      /\.(png|jpe?g|webp)$/i.test(file.name || '');
 
-    if (
-      isStandardStaticFormat &&
-      file.size <= OVERLAY_ORIGINAL_PASSTHROUGH_BYTES &&
-      Math.max(origW, origH) <= 1920
-    ) {
+    if (isStandardImage) {
       const dataUrl = await blobToDataUrl(file);
       return {
         dataUrl,
@@ -343,53 +341,19 @@ export async function compressImageToWebP(file: File): Promise<{
       };
     }
 
-    // Scale cap (max 1920px long edge — full 1080p HD clarity)
-    let maxEdge = 1920;
-    let bestBlob: Blob | null = null;
-    let finalW = origW;
-    let finalH = origH;
-
-    for (let pass = 0; pass < 3; pass++) {
-      const ratio = Math.min(1, maxEdge / Math.max(origW, origH));
-      const targetW = Math.max(2, Math.round((origW * ratio) / 2) * 2);
-      const targetH = Math.max(2, Math.round((origH * ratio) / 2) * 2);
-
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Canvas 2D context is unavailable.');
-      }
-
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.clearRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-
-      // Iteratively tune WebP quality while preserving crisp Full HD clarity
-      const qualities = [0.94, 0.89, 0.84, 0.78];
-      for (const q of qualities) {
-        const blob = await canvasToBlob(canvas, 'image/webp', q);
-        if (!blob) continue;
-        bestBlob = blob;
-        finalW = targetW;
-        finalH = targetH;
-        if (blob.size <= OVERLAY_TARGET_MAX_BYTES) {
-          break;
-        }
-      }
-
-      canvas.width = 1;
-      canvas.height = 1;
-
-      if (bestBlob && bestBlob.size <= OVERLAY_TARGET_MAX_BYTES) {
-        break;
-      }
-
-      // Slightly reduce dimensions only if photo is extremely complex/huge
-      maxEdge = Math.round(maxEdge * 0.85);
+    // Fallback for uncommon image formats: export lossless PNG at exact original dimensions
+    const canvas = document.createElement('canvas');
+    canvas.width = origW;
+    canvas.height = origH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable.');
     }
+    ctx.clearRect(0, 0, origW, origH);
+    ctx.drawImage(img, 0, 0, origW, origH);
+    const bestBlob = await canvasToBlob(canvas, 'image/png', 1);
+    canvas.width = 1;
+    canvas.height = 1;
 
     if (!bestBlob || bestBlob.size === 0) {
       throw new Error('Could not process image format.');
@@ -400,8 +364,8 @@ export async function compressImageToWebP(file: File): Promise<{
       dataUrl,
       previewThumbUrl,
       sizeBytes: bestBlob.size,
-      width: finalW,
-      height: finalH,
+      width: origW,
+      height: origH,
       fileHash,
     };
   } finally {

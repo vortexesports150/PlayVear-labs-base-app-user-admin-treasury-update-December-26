@@ -2100,8 +2100,8 @@ export function registerAutoCaptionRoutes(
     (async () => {
       try {
         const vfChain = (targetW === width && targetH === height)
-          ? 'format=yuv420p'
-          : `scale=${targetW}:${targetH},format=yuv420p`;
+          ? 'scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p'
+          : `scale=${targetW}:${targetH}:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p`;
 
         let convertedOk = false;
         let compressionError = '';
@@ -2109,13 +2109,14 @@ export function registerAutoCaptionRoutes(
           await execFileAsync('ffmpeg', [
             '-y', '-nostats', '-loglevel', 'error', '-err_detect', 'ignore_err', '-i', combinedPath,
             '-map', '0:v:0', '-map', '0:a:0?',
-            '-sws_flags', 'bicubic',
+            '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
             '-vf', vfChain,
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'veryfast', '-crf', '16',
-            '-maxrate', '14000k', '-bufsize', '28000k',
+            '-preset', 'veryfast', '-crf', '14', '-aq-mode', '2',
+            '-maxrate', '20000k', '-bufsize', '40000k',
             '-g', '60',
             '-pix_fmt', 'yuv420p',
+            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
             '-metadata:s:v:0', 'rotate=0',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-movflags', '+faststart',
@@ -2389,20 +2390,22 @@ export function registerAutoCaptionRoutes(
             updatedAt: Date.now(),
           });
           const vfChain = (targetW === width && targetH === height)
-            ? 'format=yuv420p'
-            : `scale=${targetW}:${targetH},format=yuv420p`;
+            ? 'scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p'
+            : `scale=${targetW}:${targetH}:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p`;
 
           let convertedOk = false;
           try {
             await execFileAsync('ffmpeg', [
               '-y', '-nostats', '-loglevel', 'error', '-err_detect', 'ignore_err', '-i', inputPath,
               '-map', '0:v:0', '-map', '0:a:0?',
-              '-sws_flags', 'bicubic',
+              '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
               '-vf', vfChain,
               '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-              '-preset', 'veryfast', '-crf', '16',
-              '-maxrate', '14000k', '-bufsize', '28000k',
-              '-g', '60', '-pix_fmt', 'yuv420p', '-metadata:s:v:0', 'rotate=0',
+              '-preset', 'veryfast', '-crf', '14', '-aq-mode', '2',
+              '-maxrate', '20000k', '-bufsize', '40000k',
+              '-g', '60', '-pix_fmt', 'yuv420p',
+              '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+              '-metadata:s:v:0', 'rotate=0',
               '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', outputPath,
             ], { timeout: 240000, maxBuffer: 32 * 1024 * 1024 });
             convertedOk = fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0;
@@ -2948,21 +2951,16 @@ export function registerAutoCaptionRoutes(
         return;
       }
 
-      // Keep original video overlay quality losslessly (stream copy + mute audio + 3s trim)
-      // unless resolution exceeds 1080p (4K buffers risk OOM in 4 GB RAM) or stream copy fails on non-MP4 container.
-      const ovW = Number(vStream?.width) || 720;
-      const ovH = Number(vStream?.height) || 720;
-      const ovOver1080p = Math.max(ovW, ovH) > 1920 || Math.min(ovW, ovH) > 1080;
+      // Keep original video overlay quality and pixel dimensions 100% losslessly (stream copy + mute audio + 3s trim).
+      // Only transcode (at exact original resolution) if stream copy fails on non-MP4/non-H.264 containers.
       let ovCopyOk = false;
 
-      if (!ovOver1080p) {
-        try {
-          await execFileAsync('ffmpeg', [
-            '-y', '-nostats', '-loglevel', 'error', '-i', inPath, '-t', '3', '-an', '-c:v', 'copy', '-movflags', '+faststart', outPath,
-          ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
-          ovCopyOk = fs.existsSync(outPath) && fs.statSync(outPath).size > 0;
-        } catch {}
-      }
+      try {
+        await execFileAsync('ffmpeg', [
+          '-y', '-nostats', '-loglevel', 'error', '-i', inPath, '-t', '3', '-an', '-c:v', 'copy', '-movflags', '+faststart', outPath,
+        ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+        ovCopyOk = fs.existsSync(outPath) && fs.statSync(outPath).size > 0;
+      } catch {}
 
       if (!ovCopyOk) {
         await execFileAsync('ffmpeg', [
@@ -2972,14 +2970,19 @@ export function registerAutoCaptionRoutes(
           '-i', inPath,
           '-t', '3',
           '-an',
-          '-sws_flags', 'bicubic',
-          '-vf', "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+          '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
+          '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p',
           '-c:v', 'libx264',
           '-profile:v', 'high',
           '-level:v', '4.1',
           '-preset', 'veryfast',
-          '-crf', '17',
+          '-crf', '14',
+          '-aq-mode', '2',
           '-pix_fmt', 'yuv420p',
+          '-colorspace', 'bt709',
+          '-color_primaries', 'bt709',
+          '-color_trc', 'bt709',
+          '-color_range', 'tv',
           '-movflags', '+faststart',
           outPath,
         ], { timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
@@ -4202,19 +4205,19 @@ export function registerAutoCaptionRoutes(
       if (requestedAspect === '16:9') {
         tw = longPx;
         th = shortPx;
-        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
+        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
       } else if (requestedAspect === '1:1') {
         tw = shortPx;
         th = shortPx;
-        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
+        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
       } else if (requestedAspect === '4:5') {
         tw = shortPx;
         th = is720p ? 900 : 1350;
-        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
+        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
       } else {
         tw = shortPx;
         th = longPx;
-        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
+        scaleFilter = `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2`;
       }
 
       const buildOverlayFilterChain = (
@@ -4266,21 +4269,23 @@ export function registerAutoCaptionRoutes(
 
           const targetW = box.isCover ? tw : box.w;
           const targetH = box.isCover ? th : box.h;
-          const ovPixFmt =
-            ov.kind === 'video' && ov.animation === 'none' && !ov.removeGreenScreen
-              ? 'yuv420p'
-              : 'rgba';
-          const sarNorm = `scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)',setsar=1`;
+          const isOpaqueStaticVideo =
+            ov.kind === 'video' && ov.animation === 'none' && !ov.removeGreenScreen;
+          const sarNorm = `scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)':flags=lanczos+accurate_rnd+full_chroma_int,setsar=1`;
           const baseScale = box.isCover
-            ? `${sarNorm},scale=${tw}:${th}:force_original_aspect_ratio=increase,crop=${tw}:${th},setsar=1,format=${ovPixFmt}`
-            : `${sarNorm},scale=${box.w}:${box.h},setsar=1,format=${ovPixFmt}`;
+            ? isOpaqueStaticVideo
+              ? `${sarNorm},scale=${tw}:${th}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop=${tw}:${th},setsar=1,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv444p`
+              : `${sarNorm},scale=${tw}:${th}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop=${tw}:${th},setsar=1,format=rgba`
+            : isOpaqueStaticVideo
+            ? `${sarNorm},scale=${box.w}:${box.h}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv444p`
+            : `${sarNorm},scale=${box.w}:${box.h}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=rgba`;
           const ovSimStr = Math.max(
             0.02,
             Math.min(0.45, Number(ov.greenScreenSensitivity ?? 0.08))
           ).toFixed(2);
           const chromaKeyStage =
             ov.kind === 'video' && ov.removeGreenScreen && ov.greenKeyHex
-              ? `,format=yuva420p,chromakey=color=0x${ov.greenKeyHex}:similarity=${ovSimStr}:blend=0.08,format=rgba,despill=type=green:mix=0.45:expand=0.25`
+              ? `,format=yuva444p,chromakey=color=0x${ov.greenKeyHex}:similarity=${ovSimStr}:blend=0.08,format=rgba,despill=type=green:mix=0.16:expand=0`
               : '';
           const staticLoopStage =
             ov.kind === 'image' && ov.animation !== 'none'
@@ -4294,7 +4299,7 @@ export function registerAutoCaptionRoutes(
             animFilter = `,fade=t=in:st=${startStr}:d=${animDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${animDStr}:alpha=1`;
           } else if (ov.animation === 'zoom') {
             const zExpr = `if(lt(t,${inEndStr}),0.6+0.4*sin((t-${startStr})/${animDStr}*PI/2),if(gt(t,${outStartStr}),0.6+0.4*sin((${endStr}-t)/${animDStr}*PI/2),1))`;
-            animFilter = `,scale=w='max(16,trunc(${targetW}*${zExpr}/2)*2)':h='max(16,trunc(${targetH}*${zExpr}/2)*2)':eval=frame:flags=fast_bilinear,fade=t=in:st=${startStr}:d=${animDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${animDStr}:alpha=1`;
+            animFilter = `,scale=w='max(16,trunc(${targetW}*${zExpr}/2)*2)':h='max(16,trunc(${targetH}*${zExpr}/2)*2)':eval=frame:flags=bicubic+accurate_rnd+full_chroma_int,fade=t=in:st=${startStr}:d=${animDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${animDStr}:alpha=1`;
             posExpr = `x='${box.x}+(${targetW}-w)/2':y='${box.y}+(${targetH}-h)/2'`;
           } else if (ov.animation === 'slide_left') {
             animFilter = `,fade=t=in:st=${startStr}:d=${fadeDStr}:alpha=1,fade=t=out:st=${fadeOutStartStr}:d=${fadeDStr}:alpha=1`;
@@ -4310,10 +4315,13 @@ export function registerAutoCaptionRoutes(
             posExpr = `x='${box.x}':y='${box.y}+if(lt(t,${inEndStr}),-(${box.y}+h)*pow(1-clip((t-${startStr})/${animDStr},0,1),2),if(gt(t,${outStartStr}),(H-${box.y})*pow(clip((t-${outStartStr})/${animDStr},0,1),2),0))'`;
           }
 
-          parts.push(`[${inputIdx}:v]${ptsPrefix}${baseScale}${chromaKeyStage}${staticLoopStage}${animFilter}[${ovLabel}]`);
+          const bt709YuvStage = isOpaqueStaticVideo
+            ? ''
+            : ',scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p';
+          parts.push(`[${inputIdx}:v]${ptsPrefix}${baseScale}${chromaKeyStage}${staticLoopStage}${animFilter}${bt709YuvStage}[${ovLabel}]`);
           const eofMode = ov.kind === 'video' || ov.animation !== 'none' ? 'pass' : 'repeat';
           parts.push(
-            `[${curLabel}][${ovLabel}]overlay=${posExpr}:enable='between(t,${startStr},${endStr})':eof_action=${eofMode}:shortest=0:format=auto,format=yuv420p[${nextLabel}]`
+            `[${curLabel}][${ovLabel}]overlay=${posExpr}:enable='between(t,${startStr},${endStr})':eof_action=${eofMode}:shortest=0:format=yuv444[${nextLabel}]`
           );
           curLabel = nextLabel;
         });
@@ -4338,6 +4346,7 @@ export function registerAutoCaptionRoutes(
         const isNoteMode = style?.animationMode === 'note' && tw < th;
         const isEcommerceMode = style?.animationMode === 'ecommerce';
         const isPodcastMode = style?.animationMode === 'podcast';
+        const isText3dMode = style?.animationMode === 'text_3d';
         const noCaptions = Boolean(style?.noCaptions);
         const isAudioOnlyRender =
           Boolean(style?.isAudioSource) || Boolean(style?.motionExplainerDirector?.audioOnly);
@@ -4445,10 +4454,10 @@ export function registerAutoCaptionRoutes(
 
             const emTrimDur = (span + 0.35).toFixed(3);
             parts.push(
-              `[${inputIdx}:v]format=rgba,scale=${emojiPx}:${emojiPx}:flags=lanczos,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${emTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),scale=w='max(16,trunc(${emojiPx}*${zExpr}/2)*2)':h='max(16,trunc(${emojiPx}*${zExpr}/2)*2)':eval=frame:flags=fast_bilinear,fade=t=in:st=${sStr}:d=${(popD * 0.6).toFixed(3)}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1[${emLabel}]`
+              `[${inputIdx}:v]format=rgba,scale=${emojiPx}:${emojiPx}:flags=lanczos+accurate_rnd+full_chroma_int,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${emTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),scale=w='max(16,trunc(${emojiPx}*${zExpr}/2)*2)':h='max(16,trunc(${emojiPx}*${zExpr}/2)*2)':eval=frame:flags=bicubic+accurate_rnd+full_chroma_int,fade=t=in:st=${sStr}:d=${(popD * 0.6).toFixed(3)}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[${emLabel}]`
             );
             parts.push(
-              `[${curLabel}][${emLabel}]overlay=x='${emojiX}+(${emojiPx}-w)/2':y='${emojiY}+(${emojiPx}-h)/2':enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0[${nextLabel}]`
+              `[${curLabel}][${emLabel}]overlay=x='${emojiX}+(${emojiPx}-w)/2':y='${emojiY}+(${emojiPx}-h)/2':enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0:format=yuv444[${nextLabel}]`
             );
             curLabel = nextLabel;
           });
@@ -4726,7 +4735,15 @@ export function registerAutoCaptionRoutes(
             Boolean(style?.aiUseLighting)
           );
         } else {
-          ass = isNoteMode
+          ass = isText3dMode
+            ? generateGreenScreenAssSubtitles(
+                words,
+                style,
+                tw,
+                th,
+                videoDuration || undefined
+              )
+            : isNoteMode
             ? generateNoteAssSubtitles(words, style, tw, th, videoDuration || undefined)
             : isParagraphMode
             ? generateParagraphAssSubtitles(words, style, tw, th, videoDuration || undefined)
@@ -4880,11 +4897,11 @@ export function registerAutoCaptionRoutes(
             const hPx = Math.max(16, Math.round((ic.heightPx || ic.sizePx) / 2) * 2);
             const icTrimDur = (span + 0.3).toFixed(3);
             const scaleExpr = ic.coverFill
-              ? `scale=${wPx}:${hPx}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${wPx}:${hPx}`
-              : `scale=${wPx}:${hPx}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,pad=${wPx}:${hPx}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
+              ? `scale=${wPx}:${hPx}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,crop=${wPx}:${hPx}`
+              : `scale=${wPx}:${hPx}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,pad=${wPx}:${hPx}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
 
             parts.push(
-              `[${inputIdx}:v]format=rgba,${scaleExpr},loop=loop=-1:size=1:start=0,fps=30,trim=duration=${icTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),fade=t=in:st=${sStr}:d=${inDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1[${icLabel}]`
+              `[${inputIdx}:v]format=rgba,${scaleExpr},loop=loop=-1:size=1:start=0,fps=30,trim=duration=${icTrimDur},setpts=PTS-STARTPTS+(${sStr}/TB),fade=t=in:st=${sStr}:d=${inDStr}:alpha=1,fade=t=out:st=${outStartStr}:d=${outD.toFixed(3)}:alpha=1,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[${icLabel}]`
             );
 
             let xExpr = `${ic.x}`;
@@ -4907,7 +4924,7 @@ export function registerAutoCaptionRoutes(
             }
 
             parts.push(
-              `[${curLabel}][${icLabel}]overlay=x='${xExpr}':y='${yExpr}':enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0[${nextLabel}]`
+              `[${curLabel}][${icLabel}]overlay=x='${xExpr}':y='${yExpr}':enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0:format=yuv444[${nextLabel}]`
             );
             curLabel = nextLabel;
           });
@@ -4925,10 +4942,10 @@ export function registerAutoCaptionRoutes(
             const hPx = Math.max(32, Math.round(cm.heightPx / 2) * 2);
 
             parts.push(
-              `[${inputIdx}:v]fps=30,scale=${wPx}:${hPx}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+(${sStr}/TB)[${cmLabel}]`
+              `[${inputIdx}:v]fps=30,scale=${wPx}:${hPx}:flags=lanczos+accurate_rnd+full_chroma_int,format=rgba,setpts=PTS-STARTPTS+(${sStr}/TB),scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[${cmLabel}]`
             );
             parts.push(
-              `[${curLabel}][${cmLabel}]overlay=x=${cm.x}:y=${cm.y}:enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0[${nextLabel}]`
+              `[${curLabel}][${cmLabel}]overlay=x=${cm.x}:y=${cm.y}:enable='between(t,${sStr},${eStr})':eof_action=pass:shortest=0:format=yuv444[${nextLabel}]`
             );
             curLabel = nextLabel;
           });
@@ -5060,7 +5077,7 @@ export function registerAutoCaptionRoutes(
                   0,
                   Math.min(100, Number(style?.greenScreenBgBlur ?? 0))
                 );
-                let bgVf = `scale=${tw}:${th}:force_original_aspect_ratio=increase,crop=${tw}:${th},format=rgb24`;
+                let bgVf = `scale=${tw}:${th}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop=${tw}:${th},format=rgb24`;
                 if (rawBgBlurPct > 0) {
                   const sigma = Math.max(
                     0.8,
@@ -5070,7 +5087,7 @@ export function registerAutoCaptionRoutes(
                   const margin = Math.max(8, Math.round(Math.min(tw, th) * 0.04));
                   const padW = tw + margin * 2;
                   const padH = th + margin * 2;
-                  bgVf = `scale=${padW}:${padH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${padW}:${padH},gblur=sigma=${sigma}:steps=2,crop=${tw}:${th},format=rgb24`;
+                  bgVf = `scale=${padW}:${padH}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop=${padW}:${padH},gblur=sigma=${sigma}:steps=2,crop=${tw}:${th},format=rgb24`;
                 }
                 await execFileAsync(
                   'ffmpeg',
@@ -5141,8 +5158,8 @@ export function registerAutoCaptionRoutes(
           if (asyncJobId) {
             updateRenderJob(asyncJobId, { progress: 55, stage: 'rendering_video' });
           }
-          // Normalize [0:v:0] SAR, scale once before fps=30, chroma-key in YUVA420P (zero RGB<->YUV444 thrashing), then despill in RGBA
-          const fgKeyedChain = `[0:v:0]scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)':flags=fast_bilinear,setsar=1,scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,format=yuva420p,chromakey=color=0x${keyHex}:similarity=${simVal}:blend=${blendVal},format=rgba,despill=type=${despillType}:mix=0.45:expand=0.25,fps=30,setsar=1[fg_keyed]`;
+          // Normalize [0:v:0] SAR, chroma-key in full-resolution YUVA444P, restrict despill strictly to green/blue spill (expand=0), then convert cleanly to BT.709 YUVA444P
+          const fgKeyedChain = `[0:v:0]scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)':flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p,chromakey=color=0x${keyHex}:similarity=${simVal}:blend=${blendVal},format=rgba,despill=type=${despillType}:mix=0.16:expand=0,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p,fps=30,setsar=1[fg_keyed]`;
 
           const bgLoopDurStr = (Math.max(1, videoDuration) + 1.0).toFixed(2);
           // 4-Layer Behind-Person Composition:
@@ -5151,7 +5168,7 @@ export function registerAutoCaptionRoutes(
           // Layer 3: Chroma-Keyed + Despilled Presenter scaled & positioned IN FRONT of text & background
           // Layer 4: Foreground Overlays + Emojis
           const filterParts: string[] = [
-            `[1:v]setsar=1,format=yuv420p,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${bgLoopDurStr},setpts=PTS-STARTPTS[bg_base]`,
+            `[1:v]setsar=1,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv444p,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${bgLoopDurStr},setpts=PTS-STARTPTS[bg_base]`,
           ];
           const { parts: bgClipParts, lastLabel: bgClipsLastLabel } = buildOverlayFilterChain(
             'bg_base',
@@ -5335,13 +5352,13 @@ export function registerAutoCaptionRoutes(
                 `[fg_main_alpha_src]alphaextract,format=gray[fg_a_ext]`,
                 `[fg_a_tiny][fg_a_ext]scale2ref[fg_a_mask][fg_a_ext_ref]`,
                 `[fg_a_ext_ref][fg_a_mask]blend=all_mode=multiply[fg_a_mod]`,
-                `[fg_main_rgb][fg_a_mod]alphamerge[fg_main_fade]`
+                `[fg_main_rgb][fg_a_mod]alphamerge,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[fg_main_fade]`
               );
               curMain = 'fg_main_fade';
             }
             if (gsScaleExpr !== '0') {
               filterParts.push(
-                `[${curMain}]scale=w='max(16,trunc(iw*(1+(${gsScaleExpr}))/2)*2)':h='max(16,trunc(ih*(1+(${gsScaleExpr}))/2)*2)':eval=frame:flags=fast_bilinear[fg_main_z]`
+                `[${curMain}]scale=w='max(16,trunc(iw*(1+(${gsScaleExpr}))/2)*2)':h='max(16,trunc(ih*(1+(${gsScaleExpr}))/2)*2)':eval=frame:flags=bicubic+accurate_rnd+full_chroma_int[fg_main_z]`
               );
               curMain = 'fg_main_z';
             }
@@ -5356,13 +5373,13 @@ export function registerAutoCaptionRoutes(
             const postZoom =
               gsScaleExpr === '0' && !isPresenterStaticLocked ? zoomStage : '';
             filterParts.push(
-              `[${baseStream}][${curMain}]overlay=x='${xExpr}':y='${yExpr}'${enableClause}:shortest=1:format=auto,format=yuv420p${postZoom}[${outStream}]`
+              `[${baseStream}][${curMain}]overlay=x='${xExpr}':y='${yExpr}'${enableClause}:shortest=1:format=yuv444${postZoom}[${outStream}]`
             );
           };
 
           const appendGsPipPresenter = (baseStream: string, outStream: string) => {
             if (!gsHasPip) {
-              filterParts.push(`[${baseStream}]format=yuv420p[${outStream}]`);
+              filterParts.push(`[${baseStream}]format=yuv444p[${outStream}]`);
               return;
             }
             const ps = explainerDirectorMeta.pipSize;
@@ -5382,29 +5399,29 @@ export function registerAutoCaptionRoutes(
             // scaled cleanly to fit any Top/Bottom/Side position over transparent alpha.
             const allTopPip = ivs.every((iv) => iv.corner.startsWith('top_'));
             const gsPipPrep = allTopPip
-              ? `[fg_pip]crop=iw:'max(16,trunc(ih*0.76/2)*2)':0:0,scale=${ps.w}:${ps.h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${ps.w}:${ps.h}:(ow-iw)/2:(oh-ih):color=0x00000000[fg_pip_fit]`
-              : `[fg_pip]scale=${ps.w}:${ps.h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${ps.w}:${ps.h}:(ow-iw)/2:(oh-ih):color=0x00000000[fg_pip_fit]`;
+              ? `[fg_pip]crop=iw:'max(16,trunc(ih*0.76/2)*2)':0:0,format=rgba,scale=${ps.w}:${ps.h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,pad=${ps.w}:${ps.h}:(ow-iw)/2:(oh-ih):color=0x00000000,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[fg_pip_fit]`
+              : `[fg_pip]format=rgba,scale=${ps.w}:${ps.h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,pad=${ps.w}:${ps.h}:(ow-iw)/2:(oh-ih):color=0x00000000,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[fg_pip_fit]`;
             filterParts.push(
               gsPipPrep,
-              `[${baseStream}][fg_pip_fit]overlay=x='${pipXExpr}':y='${pipYExpr}':enable='${pipEnable}':eof_action=pass:shortest=0,format=yuv420p[${outStream}]`
+              `[${baseStream}][fg_pip_fit]overlay=x='${pipXExpr}':y='${pipYExpr}':enable='${pipEnable}':eof_action=pass:shortest=0:format=yuv444[${outStream}]`
             );
           };
 
           if (isAudioOnlyRender) {
             // Audio-only source: render clean Studio Background + Background Clips + Motion Graphics / Captions directly with zero presenter chroma-keying
             if (isMotionExplainerMode) {
-              filterParts.push(`[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[bg_ass]`);
+              filterParts.push(`[${bgClipsLastLabel}]format=yuv444p,${assFilterSpec}[bg_ass]`);
               const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
                 'bg_ass',
                 explainerIconStartInputIdx
               );
               filterParts.push(...expParts);
-              filterParts.push(`[${expLastLabel}]format=yuv420p[gs_base]`);
+              filterParts.push(`[${expLastLabel}]format=yuv444p[gs_base]`);
             } else {
-              filterParts.push(`[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[gs_base]`);
+              filterParts.push(`[${bgClipsLastLabel}]format=yuv444p,${assFilterSpec}[gs_base]`);
             }
           } else if (isMotionExplainerMode && Boolean(style?.motionExplainerBehindPresenter)) {
-            filterParts.push(`[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[bg_ass]`);
+            filterParts.push(`[${bgClipsLastLabel}]format=yuv444p,${assFilterSpec}[bg_ass]`);
             const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
               'bg_ass',
               explainerIconStartInputIdx
@@ -5424,7 +5441,7 @@ export function registerAutoCaptionRoutes(
               filterParts.push(fgKeyedChain.replace('[fg_keyed]', '[fg_main]'));
             }
             appendGsMainPresenter(bgClipsLastLabel, 'gs_with_main');
-            filterParts.push(`[gs_with_main]format=yuv420p,${assFilterSpec}[gs_ass]`);
+            filterParts.push(`[gs_with_main]format=yuv444p,${assFilterSpec}[gs_ass]`);
             const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
               'gs_ass',
               explainerIconStartInputIdx
@@ -5433,9 +5450,9 @@ export function registerAutoCaptionRoutes(
             appendGsPipPresenter(expLastLabel, 'gs_base');
           } else {
             filterParts.push(
-              `[${bgClipsLastLabel}]format=yuv420p,${assFilterSpec}[bg_lit]`,
+              `[${bgClipsLastLabel}]format=yuv444p,${assFilterSpec}[bg_lit]`,
               fgKeyedChain,
-              `[bg_lit][fg_keyed]overlay=x='(W-w)/2+(${fgOffX})':y='(H-h)+(${fgOffY})':shortest=1:format=auto,format=yuv420p${zoomStage}[gs_base]`
+              `[bg_lit][fg_keyed]overlay=x='(W-w)/2+(${fgOffX})':y='(H-h)+(${fgOffY})':shortest=1:format=yuv444${zoomStage}[gs_base]`
             );
           }
 
@@ -5451,7 +5468,9 @@ export function registerAutoCaptionRoutes(
             emojiStartInputIdx
           );
           filterParts.push(...emParts);
-          filterParts.push(`[${emLastLabel}]format=yuv420p[vout]`);
+          filterParts.push(
+            `[${emLastLabel}]scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p[vout]`
+          );
 
           const ffmpegArgs: string[] = [
             '-y',
@@ -5516,10 +5535,11 @@ export function registerAutoCaptionRoutes(
           ffmpegArgs.push(
             '-filter_complex', filterParts.join(';'),
             '-map', '[vout]', ...audioMaps,
-            '-sws_flags', 'bilinear',
+            '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'superfast', '-crf', '18', '-threads', '0', '-r', '30', '-g', '60',
+            '-preset', 'veryfast', '-crf', '15', '-aq-mode', '2', '-threads', '0', '-r', '30', '-g', '60',
             '-pix_fmt', 'yuv420p',
+            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-shortest',
             '-movflags', '+faststart',
@@ -5539,7 +5559,7 @@ export function registerAutoCaptionRoutes(
           const ringX = Math.round((tw - ringW) / 2);
           const ringY = Math.round(RING_OVERLAY_Y * ringScale);
 
-          const filterParts: string[] = [`[0:v:0]${scaleFilter},fps=30,format=yuv420p${zoomStage}[vbase]`];
+          const filterParts: string[] = [`[0:v:0]${scaleFilter},fps=30,format=yuv444p${zoomStage}[vbase]`];
           const { parts: ovParts, lastLabel: ovLastLabel } = buildOverlayFilterChain('vbase');
           filterParts.push(...ovParts);
 
@@ -5552,12 +5572,15 @@ export function registerAutoCaptionRoutes(
           const ringInputIdx = 1 + preparedOverlays.length + preparedEmojis.length;
           if (ringW === RING_SPRITE_W && ringH === RING_SPRITE_H) {
             filterParts.push(
-              `[${emLastLabel}][${ringInputIdx}:v]overlay=${RING_OVERLAY_X}:${RING_OVERLAY_Y}:shortest=1,format=yuv420p,${assFilterSpec}[vout]`
+              `[${ringInputIdx}:v]scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[vring]`,
+              `[${emLastLabel}][vring]overlay=${RING_OVERLAY_X}:${RING_OVERLAY_Y}:shortest=1:format=yuv444,${assFilterSpec},scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p[vout]`
             );
           } else {
-            filterParts.push(`[${ringInputIdx}:v]scale=${ringW}:${ringH}[vring]`);
             filterParts.push(
-              `[${emLastLabel}][vring]overlay=${ringX}:${ringY}:shortest=1,format=yuv420p,${assFilterSpec}[vout]`
+              `[${ringInputIdx}:v]scale=${ringW}:${ringH}:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[vring]`
+            );
+            filterParts.push(
+              `[${emLastLabel}][vring]overlay=${ringX}:${ringY}:shortest=1:format=yuv444,${assFilterSpec},scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p[vout]`
             );
           }
 
@@ -5599,10 +5622,11 @@ export function registerAutoCaptionRoutes(
           ffmpegArgs.push(
             '-filter_complex', filterParts.join(';'),
             '-map', '[vout]', ...audioMaps,
-            '-sws_flags', 'bilinear',
+            '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'superfast', '-crf', '18', '-threads', '0', '-r', '30', '-g', '60',
+            '-preset', 'veryfast', '-crf', '15', '-aq-mode', '2', '-threads', '0', '-r', '30', '-g', '60',
             '-pix_fmt', 'yuv420p',
+            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-shortest',
             '-movflags', '+faststart',
@@ -5693,7 +5717,7 @@ export function registerAutoCaptionRoutes(
             }
             if (expr !== '0') {
               const yRatio = zoomAspectRatio === '16:9' ? '0.04' : '0.02';
-              normalCloseupStage = `,scale=w='trunc(iw*(1+(${expr}))/2)*2':h='trunc(ih*(1+(${expr}))/2)*2':eval=frame:flags=fast_bilinear,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${yRatio}'`;
+              normalCloseupStage = `,scale=w='trunc(iw*(1+(${expr}))/2)*2':h='trunc(ih*(1+(${expr}))/2)*2':eval=frame:flags=bicubic+accurate_rnd+full_chroma_int,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${yRatio}'`;
             }
           }
           const activeNormalZoom = isNormalPresenterStaticLocked
@@ -5710,12 +5734,12 @@ export function registerAutoCaptionRoutes(
           ) {
             if (normalHasPip) {
               filterParts.push(
-                `[0:v:0]${scaleFilter},fps=30,format=yuv420p[v_norm]`,
+                `[0:v:0]${scaleFilter},fps=30,format=yuv444p[v_norm]`,
                 `[v_norm]split=2[v_main_raw][v_pip_raw]`,
-                `[v_main_raw]format=yuv420p${activeNormalZoom}[vbase]`
+                `[v_main_raw]format=yuv444p${activeNormalZoom}[vbase]`
               );
             } else {
-              filterParts.push(`[0:v:0]${scaleFilter},fps=30,format=yuv420p${activeNormalZoom}[vbase]`);
+              filterParts.push(`[0:v:0]${scaleFilter},fps=30,format=yuv444p${activeNormalZoom}[vbase]`);
             }
 
             const { parts: ovParts, lastLabel: ovLastLabel } = buildOverlayFilterChain('vbase');
@@ -5728,7 +5752,7 @@ export function registerAutoCaptionRoutes(
 
             let postAssLabel = 'v_ass';
             if (preparedExplainerIcons.length > 0 || preparedCodedOverlays.length > 0) {
-              filterParts.push(`[${emLastLabel}]format=yuv420p,${assFilterSpec}[v_ass]`);
+              filterParts.push(`[${emLastLabel}]format=yuv444p,${assFilterSpec}[v_ass]`);
               const { parts: expParts, lastLabel: expLastLabel } = buildExplainerIconChain(
                 'v_ass',
                 explainerIconStartInputIdx
@@ -5736,7 +5760,7 @@ export function registerAutoCaptionRoutes(
               filterParts.push(...expParts);
               postAssLabel = expLastLabel;
             } else {
-              filterParts.push(`[${emLastLabel}]format=yuv420p,${assFilterSpec}[v_ass]`);
+              filterParts.push(`[${emLastLabel}]format=yuv444p,${assFilterSpec}[v_ass]`);
               postAssLabel = 'v_ass';
             }
 
@@ -5775,12 +5799,14 @@ export function registerAutoCaptionRoutes(
               const pipMaskDurStr = (Math.max(1, videoDuration) + 1.0).toFixed(2);
               filterParts.push(
                 `[${pipMaskInputIdx}:v]format=gray,loop=loop=-1:size=1:start=0,fps=30,trim=duration=${pipMaskDurStr},setpts=PTS-STARTPTS[pip_mask]`,
-                `[v_pip_raw]crop=${cropW}:${cropH}:${cropX}:${cropY},scale=${ps.w}:${ps.h}:flags=lanczos,format=rgba[v_pip_sq]`,
-                `[v_pip_sq][pip_mask]alphamerge[v_pip]`,
-                `[${postAssLabel}][v_pip]overlay=x='${pipXExpr}':y='${pipYExpr}':enable='${pipEnable}':eof_action=pass:shortest=0,format=yuv420p[vout]`
+                `[v_pip_raw]crop=${cropW}:${cropH}:${cropX}:${cropY},scale=${ps.w}:${ps.h}:flags=lanczos+accurate_rnd+full_chroma_int,format=rgba[v_pip_sq]`,
+                `[v_pip_sq][pip_mask]alphamerge,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuva444p[v_pip]`,
+                `[${postAssLabel}][v_pip]overlay=x='${pipXExpr}':y='${pipYExpr}':enable='${pipEnable}':eof_action=pass:shortest=0:format=yuv444,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p[vout]`
               );
             } else {
-              filterParts.push(`[${postAssLabel}]format=yuv420p[vout]`);
+              filterParts.push(
+                `[${postAssLabel}]scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p[vout]`
+              );
             }
 
             preparedOverlays.forEach((ov) => {
@@ -5804,7 +5830,9 @@ export function registerAutoCaptionRoutes(
             }
           } else {
             const fpsPrefix = activeNormalZoom ? ',fps=30' : '';
-            filterParts.push(`[0:v:0]${scaleFilter}${fpsPrefix},format=yuv420p${activeNormalZoom},${assFilterSpec}[vout]`);
+            filterParts.push(
+              `[0:v:0]${scaleFilter}${fpsPrefix},format=yuv444p${activeNormalZoom},${assFilterSpec},scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p[vout]`
+            );
           }
 
           if (hasSfx) {
@@ -5834,10 +5862,11 @@ export function registerAutoCaptionRoutes(
           ffmpegArgs.push(
             '-filter_complex', filterParts.join(';'),
             '-map', '[vout]', ...audioMaps,
-            '-sws_flags', 'bilinear',
+            '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
             '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
-            '-preset', 'superfast', '-crf', '18', '-threads', '0', '-r', '30', '-g', '60',
+            '-preset', 'veryfast', '-crf', '15', '-aq-mode', '2', '-threads', '0', '-r', '30', '-g', '60',
             '-pix_fmt', 'yuv420p',
+            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
             '-shortest',
             '-movflags', '+faststart',

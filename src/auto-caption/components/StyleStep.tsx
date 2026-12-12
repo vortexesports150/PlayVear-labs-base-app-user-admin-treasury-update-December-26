@@ -122,7 +122,7 @@ import { NoteRollPreview } from './NoteRollPreview';
 import { AiAnimatedPreview } from './AiAnimatedPreview';
 import { EcommercePreview } from './EcommercePreview';
 import { PodcastPreview } from './PodcastPreview';
-import { GreenScreenPreview } from './GreenScreenPreview';
+import { GreenScreenPreview, Text3dPreviewLayer } from './GreenScreenPreview';
 import { MotionExplainerPreview } from './MotionExplainerPreview';
 import { DualScriptText } from './DualScriptText';
 import { PreviewOverlayLayer, OverlayTransformPatch } from './PreviewOverlayLayer';
@@ -1403,6 +1403,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
   const isEcommerceMode = currentStyle.animationMode === 'ecommerce';
   const isPodcastMode = currentStyle.animationMode === 'podcast';
   const isGreenScreenMode = currentStyle.animationMode === 'green_screen';
+  const isText3dMode = currentStyle.animationMode === 'text_3d';
 
   const explainerDirector = resolveExplainerDirectorConfig(
     currentStyle.motionExplainerDirector,
@@ -2134,721 +2135,871 @@ export const StyleStep: React.FC<StyleStepProps> = ({
     ? splitTopHeadlineIntoLines(currentScreenWords)
     : splitWordsIntoLines(currentScreenWords);
 
-  const renderGreenScreenBgClipsPanel = () => !isGreenScreenActive ? null : (
-    <div className="pt-3 border-t border-slate-800/80 space-y-3">
-      <input
-        ref={bgImageInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        className="hidden"
-        onChange={handleBgImageFileSelected}
-      />
-      <input
-        ref={bgVideoInputRef}
-        type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/*"
-        className="hidden"
-        onChange={handleBgVideoFileSelected}
-      />
+  const [activeMediaTab, setActiveMediaTab] = useState<
+    | 'bg_image'
+    | 'bg_video'
+    | 'overlay_image'
+    | 'overlay_video'
+    | 'animation_mode'
+    | 'advanced_features'
+    | null
+  >(null);
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <span className="text-xs font-semibold text-slate-200 block">
-            Timestamp Background Clips (Video &amp; Image)
-          </span>
-          <span className="text-[11px] text-slate-400">
-            Import 3s video clips or images and assign them to spoken word timestamps behind graphics &amp; speaker
-          </span>
-          <span className="text-[10px] font-mono text-cyan-300 block mt-0.5">
-            {canvasBgSpec.specText}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleAddBgImageClick}
-            disabled={
-              isCompressingBgImage ||
-              isUploadingBgVideo ||
-              Boolean(draftBgClip) ||
-              isMaxBgImagesReached ||
-              isBgStorageFull
-            }
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-              isCompressingBgImage ||
-              isUploadingBgVideo ||
-              Boolean(draftBgClip) ||
-              isMaxBgImagesReached ||
-              isBgStorageFull
-                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
-                : 'bg-[#00f5d4]/15 hover:bg-[#00f5d4]/25 text-[#00f5d4] border-[#00f5d4]/50 cursor-pointer'
-            }`}
-            title="Add a background image for selected timestamps"
-          >
-            {isCompressingBgImage ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <ImagePlus className="w-3.5 h-3.5" />
-            )}
-            <span>{isCompressingBgImage ? 'Processing...' : '+ Add BG Image'}</span>
-          </button>
+  useEffect(() => {
+    if (draftBgClip) {
+      setActiveMediaTab(draftBgClip.mediaType === 'video' ? 'bg_video' : 'bg_image');
+    }
+  }, [draftBgClip]);
 
-          <button
-            type="button"
-            onClick={handleAddBgVideoClick}
-            disabled={
-              isCompressingBgImage ||
-              isUploadingBgVideo ||
-              Boolean(draftBgClip) ||
-              isMaxBgVideosReached ||
-              isBgStorageFull
-            }
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-              isCompressingBgImage ||
-              isUploadingBgVideo ||
-              Boolean(draftBgClip) ||
-              isMaxBgVideosReached ||
-              isBgStorageFull
-                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
-                : 'bg-[#f72585]/15 hover:bg-[#f72585]/25 text-[#ff6eb4] border-[#f72585]/50 cursor-pointer'
-            }`}
-            title="Add a muted background video clip (max 3s, 4 MB) for selected timestamps"
-          >
-            {isUploadingBgVideo ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Video className="w-3.5 h-3.5" />
-            )}
-            <span>{isUploadingBgVideo ? 'Processing Clip...' : '+ Add BG Video (3s)'}</span>
-          </button>
-        </div>
-      </div>
+  useEffect(() => {
+    if (draftOverlay) {
+      setShowAdvancedFeatures(true);
+      setActiveMediaTab(draftOverlay.mediaType === 'video' ? 'overlay_video' : 'overlay_image');
+    }
+  }, [draftOverlay]);
 
-      {/* Independent BG Clips Quota Counter Strip (up to 12 BG Images / 8 BG Videos) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/75 border border-slate-800/80 text-[11px] font-mono">
-        <div className="flex flex-wrap items-center gap-2 text-slate-300">
-          <span>
-            BG Images:{' '}
-            <strong className={isMaxBgImagesReached ? 'text-amber-300' : 'text-[#00f5d4]'}>
-              {bgImageCount}/{MAX_OVERLAY_IMAGES}
-            </strong>
-          </span>
-          <span className="text-slate-600">•</span>
-          <span>
-            BG Videos:{' '}
-            <strong className={isMaxBgVideosReached ? 'text-amber-300' : 'text-[#ff79ba]'}>
-              {bgVideoCount}/{MAX_OVERLAY_VIDEOS}
-            </strong>
-          </span>
-        </div>
-        <span className={isBgStorageFull ? 'text-rose-400 font-semibold' : 'text-slate-400'}>
-          {(usedCombinedBytes / (1024 * 1024)).toFixed(2)} / 200.0 MB
-        </span>
-      </div>
-
-      {bgBanner && (
-        <div
-          className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-            bgBanner.type === 'warning'
-              ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
-              : 'bg-[#00f5d4]/10 border-[#00f5d4]/30 text-[#00f5d4]'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {bgBanner.type === 'warning' && (
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-            )}
-            <span>{bgBanner.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setBgBanner(null)}
-            className="text-slate-400 hover:text-white cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Active Draft Background Clip Word-Timestamp Selector */}
-      {draftBgClip && (
-        <div className="p-3.5 rounded-xl bg-[#0d1524] border border-emerald-400/50 shadow-lg space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div
-                className="w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
-                style={{ borderColor: draftBgClip.color }}
-              >
-                {(overlayThumbMap[draftBgClip.id] || (draftBgClip.previewThumbUrl && draftBgClip.previewThumbUrl.length <= 9200 ? draftBgClip.previewThumbUrl : '')) ? (
-                  <img
-                    src={overlayThumbMap[draftBgClip.id] || draftBgClip.previewThumbUrl}
-                    alt={draftBgClip.name}
-                    width={48}
-                    height={48}
-                    decoding="async"
-                    className="w-full h-full object-cover"
-                  />
-                ) : draftBgClip.mediaType === 'video' ? (
-                  <Video className="w-4 h-4 text-[#ff79ba]" />
-                ) : (
-                  <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <span className="text-xs font-bold text-white block truncate max-w-[180px]">
-                  {draftBgClip.name}
-                </span>
-                <span className="text-[10px] font-mono text-slate-400">
-                  {draftBgClip.mediaType === 'video'
-                    ? (() => {
-                        const clipDur = draftBgClip.duration || 0;
-                        const matchedDraft = words.filter((w) =>
-                          draftBgClip.wordIds.includes(w.id)
-                        );
-                        if (clipDur > 0 && matchedDraft.length > 0) {
-                          const dStart = Math.min(...matchedDraft.map((m) => Number(m.start) || 0));
-                          const dEnd = Math.max(...matchedDraft.map((m) => Number(m.end) || 0));
-                          const targetDur = Math.max(0.12, dEnd - dStart);
-                          if (targetDur < clipDur - 0.01) {
-                            return `${clipDur.toFixed(1)}s Clip • ${(clipDur / targetDur).toFixed(2)}x Speed`;
-                          }
-                          return `${clipDur.toFixed(1)}s Clip • 1x Loop`;
-                        }
-                        return clipDur ? `${clipDur.toFixed(1)}s Video • Select words below` : 'Select words below';
-                      })()
-                    : 'Background Image • Select words below'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setIsBgAnimDropdownOpen((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
-                    (draftBgClip.animation || 'none') !== 'none'
-                      ? 'bg-[#00f5d4]/15 border-[#00f5d4]/50 text-[#00f5d4]'
-                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Film className="w-3 h-3 shrink-0 opacity-80" />
-                  <span>
-                    {OVERLAY_ANIMATION_OPTIONS.find(
-                      (a) => a.id === (draftBgClip.animation || 'none')
-                    )?.shortLabel || 'Transition'}
-                  </span>
-                  <ChevronDown
-                    className={`w-3 h-3 transition-transform ${
-                      isBgAnimDropdownOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {isBgAnimDropdownOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-20"
-                      onClick={() => setIsBgAnimDropdownOpen(false)}
-                    />
-                    <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-44 rounded-xl bg-slate-950 border border-[#00f5d4]/40 shadow-2xl p-1 z-30">
-                      <div className="px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800/80 mb-0.5">
-                        In &amp; Out Transition
-                      </div>
-                      {OVERLAY_ANIMATION_OPTIONS.map((opt) => {
-                        const isSel = (draftBgClip.animation || 'none') === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              setDraftBgClip({ ...draftBgClip, animation: opt.id });
-                              setIsBgAnimDropdownOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                              isSel
-                                ? 'bg-[#00f5d4]/20 text-[#00f5d4]'
-                                : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                            }`}
-                          >
-                            <span>{opt.label}</span>
-                            {isSel && <Check className="w-3 h-3 text-[#00f5d4]" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={handleCancelDraftBgClip}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveDraftBgClip}
-                disabled={draftBgClip.wordIds.length === 0}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  draftBgClip.wordIds.length === 0
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
-                }`}
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>Done ({draftBgClip.wordIds.length}w)</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-slate-800/80">
-            <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
-              <span>Select continuous words where this background plays:</span>
-              {draftBgClip.wordIds.length > 0 && (
-                <span className="font-mono text-emerald-300">
-                  {(() => {
-                    const m = words.filter((w) => draftBgClip.wordIds.includes(w.id));
-                    return m.length > 0
-                      ? `${Math.min(...m.map((x) => x.start)).toFixed(1)}s – ${Math.max(
-                          ...m.map((x) => x.end)
-                        ).toFixed(1)}s`
-                      : '';
-                  })()}
-                </span>
+  const renderBgDraftEditor = () =>
+    !draftBgClip ? null : (
+      <div className="p-3.5 rounded-xl bg-[#0d1524] border border-emerald-400/50 shadow-lg space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+              style={{ borderColor: draftBgClip.color }}
+            >
+              {(overlayThumbMap[draftBgClip.id] ||
+                (draftBgClip.previewThumbUrl && draftBgClip.previewThumbUrl.length <= 9200
+                  ? draftBgClip.previewThumbUrl
+                  : '')) ? (
+                <img
+                  src={overlayThumbMap[draftBgClip.id] || draftBgClip.previewThumbUrl}
+                  alt={draftBgClip.name}
+                  width={48}
+                  height={48}
+                  decoding="async"
+                  className="w-full h-full object-cover"
+                />
+              ) : draftBgClip.mediaType === 'video' ? (
+                <Video className="w-4 h-4 text-[#ff79ba]" />
+              ) : (
+                <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
               )}
             </div>
-            <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto pr-1">
-              {words.map((item, idx) => {
-                const ownerItem = lockedBgWordOwnerMap.get(item.id);
-                const isLocked = Boolean(ownerItem);
-                const isBookedByOverlay = overlayWordOwnerMap.has(item.id);
-                const { minIdx, maxIdx, selectedSet } = draftBgSelectionBounds;
-                const isSelected = selectedSet.has(item.id);
-                const isAdjacent =
-                  !isLocked &&
-                  !isSelected &&
-                  (selectedSet.size === 0 || idx === minIdx - 1 || idx === maxIdx + 1);
-                const isClickable = !isLocked && (isSelected || isAdjacent);
+            <div className="min-w-0">
+              <span className="text-xs font-bold text-white block truncate max-w-[180px]">
+                {draftBgClip.name}
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">
+                {draftBgClip.mediaType === 'video'
+                  ? (() => {
+                      const clipDur = draftBgClip.duration || 0;
+                      const matchedDraft = words.filter((w) =>
+                        draftBgClip.wordIds.includes(w.id)
+                      );
+                      if (clipDur > 0 && matchedDraft.length > 0) {
+                        const dStart = Math.min(...matchedDraft.map((m) => Number(m.start) || 0));
+                        const dEnd = Math.max(...matchedDraft.map((m) => Number(m.end) || 0));
+                        const targetDur = Math.max(0.12, dEnd - dStart);
+                        if (targetDur < clipDur - 0.01) {
+                          return `${clipDur.toFixed(1)}s Clip • ${(clipDur / targetDur).toFixed(2)}x Speed`;
+                        }
+                        return `${clipDur.toFixed(1)}s Clip • 1x Loop`;
+                      }
+                      return clipDur
+                        ? `${clipDur.toFixed(1)}s Video • Select words below`
+                        : 'Select words below';
+                    })()
+                  : 'Background Image • Select words below'}
+              </span>
+            </div>
+          </div>
 
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={!isClickable}
-                    onClick={() => handleToggleWordForBgDraft(item, idx)}
-                    title={
-                      isLocked && ownerItem
-                        ? isBookedByOverlay
-                          ? `Already booked by ${ownerItem.mediaType === 'video' ? 'Video Overlay' : 'Image Overlay'}: ${ownerItem.name}`
-                          : `Already booked by ${ownerItem.mediaType === 'video' ? 'BG Video' : 'BG Image'}: ${ownerItem.name}`
-                        : undefined
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors ${
-                      isLocked
-                        ? 'bg-slate-950/50 border-slate-800/60 text-slate-600 opacity-35 cursor-not-allowed select-none'
-                        : isSelected
-                        ? 'bg-emerald-500/20 border-emerald-400 text-white cursor-pointer'
-                        : isAdjacent
-                        ? 'bg-slate-800/90 hover:bg-slate-750 border-slate-600 hover:border-emerald-400/70 text-slate-100 cursor-pointer'
-                        : 'bg-slate-900/30 border-slate-800/50 opacity-35 text-slate-500 cursor-not-allowed'
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsBgAnimDropdownOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                  (draftBgClip.animation || 'none') !== 'none'
+                    ? 'bg-[#00f5d4]/15 border-[#00f5d4]/50 text-[#00f5d4]'
+                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Film className="w-3 h-3 shrink-0 opacity-80" />
+                <span>
+                  {OVERLAY_ANIMATION_OPTIONS.find(
+                    (a) => a.id === (draftBgClip.animation || 'none')
+                  )?.shortLabel || 'Transition'}
+                </span>
+                <ChevronDown
+                  className={`w-3 h-3 transition-transform ${
+                    isBgAnimDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isBgAnimDropdownOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => setIsBgAnimDropdownOpen(false)}
+                  />
+                  <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-44 rounded-xl bg-slate-950 border border-[#00f5d4]/40 shadow-2xl p-1 z-30">
+                    <div className="px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800/80 mb-0.5">
+                      In &amp; Out Transition
+                    </div>
+                    {OVERLAY_ANIMATION_OPTIONS.map((opt) => {
+                      const isSel = (draftBgClip.animation || 'none') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setDraftBgClip({ ...draftBgClip, animation: opt.id });
+                            setIsBgAnimDropdownOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                            isSel
+                              ? 'bg-[#00f5d4]/20 text-[#00f5d4]'
+                              : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {isSel && <Check className="w-3 h-3 text-[#00f5d4]" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCancelDraftBgClip}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveDraftBgClip}
+              disabled={draftBgClip.wordIds.length === 0}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                draftBgClip.wordIds.length === 0
+                  ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
+              }`}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Done ({draftBgClip.wordIds.length}w)</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-800/80">
+          <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+            <span>Select continuous words where this background plays:</span>
+            {draftBgClip.wordIds.length > 0 && (
+              <span className="font-mono text-emerald-300">
+                {(() => {
+                  const m = words.filter((w) => draftBgClip.wordIds.includes(w.id));
+                  return m.length > 0
+                    ? `${Math.min(...m.map((x) => x.start)).toFixed(1)}s – ${Math.max(
+                        ...m.map((x) => x.end)
+                      ).toFixed(1)}s`
+                    : '';
+                })()}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto pr-1">
+            {words.map((item, idx) => {
+              const ownerItem = lockedBgWordOwnerMap.get(item.id);
+              const isLocked = Boolean(ownerItem);
+              const isBookedByOverlay = overlayWordOwnerMap.has(item.id);
+              const { minIdx, maxIdx, selectedSet } = draftBgSelectionBounds;
+              const isSelected = selectedSet.has(item.id);
+              const isAdjacent =
+                !isLocked &&
+                !isSelected &&
+                (selectedSet.size === 0 || idx === minIdx - 1 || idx === maxIdx + 1);
+              const isClickable = !isLocked && (isSelected || isAdjacent);
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!isClickable}
+                  onClick={() => handleToggleWordForBgDraft(item, idx)}
+                  title={
+                    isLocked && ownerItem
+                      ? isBookedByOverlay
+                        ? `Already booked by ${ownerItem.mediaType === 'video' ? 'Video Overlay' : 'Image Overlay'}: ${ownerItem.name}`
+                        : `Already booked by ${ownerItem.mediaType === 'video' ? 'BG Video' : 'BG Image'}: ${ownerItem.name}`
+                      : undefined
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors ${
+                    isLocked
+                      ? 'bg-slate-950/50 border-slate-800/60 text-slate-600 opacity-35 cursor-not-allowed select-none'
+                      : isSelected
+                      ? 'bg-emerald-500/20 border-emerald-400 text-white cursor-pointer'
+                      : isAdjacent
+                      ? 'bg-slate-800/90 hover:bg-slate-750 border-slate-600 hover:border-emerald-400/70 text-slate-100 cursor-pointer'
+                      : 'bg-slate-900/30 border-slate-800/50 opacity-35 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  {isLocked && ownerItem ? (
+                    <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: ownerItem.color }} />
+                  ) : (
+                    <span
+                      className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                        isSelected
+                          ? 'bg-emerald-400 border-emerald-400 text-slate-950'
+                          : isAdjacent
+                          ? 'bg-slate-950 border-slate-500'
+                          : 'bg-slate-950/60 border-slate-800'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                  )}
+                  <span
+                    className={`font-hind ${
+                      isLocked ? 'text-slate-500 line-through decoration-slate-600/70' : ''
                     }`}
                   >
-                    {isLocked && ownerItem ? (
-                      <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: ownerItem.color }} />
-                    ) : (
-                      <span
-                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
-                          isSelected
-                            ? 'bg-emerald-400 border-emerald-400 text-slate-950'
-                            : isAdjacent
-                            ? 'bg-slate-950 border-slate-500'
-                            : 'bg-slate-950/60 border-slate-800'
-                        }`}
-                      >
-                        {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                      </span>
-                    )}
-                    <span className={`font-hind ${isLocked ? 'text-slate-500 line-through decoration-slate-600/70' : ''}`}>
-                      {item.word}
+                    {item.word}
+                  </span>
+                  <span className="text-[9px] font-mono text-slate-500">{item.start}s</span>
+                  {isLocked && isBookedByOverlay && (
+                    <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                      OV
                     </span>
-                    <span className="text-[9px] font-mono text-slate-500">{item.start}s</span>
-                    {isLocked && isBookedByOverlay && (
-                      <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
-                        OV
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+
+  const renderBgClipsTabContent = (tabMediaType: 'image' | 'video') => {
+    if (!isGreenScreenActive) {
+      return (
+        <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/80 space-y-2 text-xs">
+          <p className="text-slate-300 font-medium">
+            {tabMediaType === 'video'
+              ? 'BG Video clips play behind the presenter when Green Screen or Studio Background is enabled.'
+              : 'BG Images appear behind the presenter when Green Screen or Studio Background is enabled.'}
+          </p>
+          <p className="text-[11px] text-slate-400">
+            Turn on{' '}
+            <span className="text-emerald-300 font-semibold">
+              {currentStyle.isAudioSource ? 'Use Studio Background' : 'Use Green Screen Video'}
+            </span>{' '}
+            to add timestamp {tabMediaType === 'video' ? 'BG videos' : 'BG images'}.
+          </p>
+        </div>
+      );
+    }
+
+    const sortedBgEntries = greenScreenBgClips
+      .map((bg) => {
+        const matched = words.filter((w) => bg.wordIds.includes(w.id));
+        const start =
+          matched.length > 0
+            ? Math.min(...matched.map((m) => Number(m.start) || 0))
+            : Number.POSITIVE_INFINITY;
+        const end =
+          matched.length > 0 ? Math.max(...matched.map((m) => Number(m.end) || 0)) : 0;
+        const hasFullscreenOvConflict =
+          !areForegroundOverlaysBypassed &&
+          bg.wordIds.some((wid) => overlayWordOwnerMap.get(wid)?.size === 'fullscreen');
+        return { bg, matched, start, end, hasFullscreenOvConflict };
+      })
+      .sort((a, b) => a.start - b.start);
+
+    const activeEntryIndex = sortedBgEntries.findIndex((entry, i) => {
+      if (entry.matched.length === 0 || !Number.isFinite(entry.start)) return false;
+      const nextEntry = sortedBgEntries[i + 1];
+      const effectiveEnd =
+        nextEntry && Number.isFinite(nextEntry.start)
+          ? Math.min(entry.end, nextEntry.start)
+          : entry.end;
+      const isLast = i === sortedBgEntries.length - 1;
+      return (
+        previewTime >= entry.start &&
+        (isLast ? previewTime <= effectiveEnd : previewTime < effectiveEnd)
+      );
+    });
+
+    const filteredBgEntries = sortedBgEntries.filter(({ bg }) =>
+      tabMediaType === 'video' ? bg.mediaType === 'video' : bg.mediaType !== 'video'
+    );
+    const anyFullscreenOvConflict = filteredBgEntries.some(
+      (entry) => entry.hasFullscreenOvConflict
+    );
+    const playheadPct =
+      previewTotalDuration > 0
+        ? Math.max(0, Math.min(100, (previewTime / previewTotalDuration) * 100))
+        : 0;
+    const isDraftMatchingTab =
+      Boolean(draftBgClip) &&
+      (tabMediaType === 'video'
+        ? draftBgClip?.mediaType === 'video'
+        : draftBgClip?.mediaType !== 'video');
+
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-semibold text-slate-200 block">
+              {tabMediaType === 'video'
+                ? 'Timestamp BG Video Clips (Max 3s)'
+                : 'Timestamp BG Images'}
+            </span>
+            <span className="text-[11px] text-slate-400">
+              {tabMediaType === 'video'
+                ? 'Import 3s video clips and assign them to spoken word timestamps behind graphics & speaker'
+                : 'Import background images and assign them to spoken word timestamps behind graphics & speaker'}
+            </span>
+            <span className="text-[10px] font-mono text-cyan-300 block mt-0.5">
+              {canvasBgSpec.specText}
+            </span>
+          </div>
+          {tabMediaType === 'image' ? (
+            <button
+              type="button"
+              onClick={handleAddBgImageClick}
+              disabled={
+                isCompressingBgImage ||
+                isUploadingBgVideo ||
+                Boolean(draftBgClip) ||
+                isMaxBgImagesReached ||
+                isBgStorageFull
+              }
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
+                isCompressingBgImage ||
+                isUploadingBgVideo ||
+                Boolean(draftBgClip) ||
+                isMaxBgImagesReached ||
+                isBgStorageFull
+                  ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
+                  : 'bg-[#00f5d4]/15 hover:bg-[#00f5d4]/25 text-[#00f5d4] border-[#00f5d4]/50 cursor-pointer'
+              }`}
+              title="Add a background image for selected timestamps"
+            >
+              {isCompressingBgImage ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5" />
+              )}
+              <span>{isCompressingBgImage ? 'Processing...' : '+ Add BG Image'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleAddBgVideoClick}
+              disabled={
+                isCompressingBgImage ||
+                isUploadingBgVideo ||
+                Boolean(draftBgClip) ||
+                isMaxBgVideosReached ||
+                isBgStorageFull
+              }
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
+                isCompressingBgImage ||
+                isUploadingBgVideo ||
+                Boolean(draftBgClip) ||
+                isMaxBgVideosReached ||
+                isBgStorageFull
+                  ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
+                  : 'bg-[#f72585]/15 hover:bg-[#f72585]/25 text-[#ff6eb4] border-[#f72585]/50 cursor-pointer'
+              }`}
+              title="Add a muted background video clip (max 3s, 4 MB) for selected timestamps"
+            >
+              {isUploadingBgVideo ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Video className="w-3.5 h-3.5" />
+              )}
+              <span>{isUploadingBgVideo ? 'Processing Clip...' : '+ Add BG Video (3s)'}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Independent BG Clips Quota Counter Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/75 border border-slate-800/80 text-[11px] font-mono">
+          <div className="flex flex-wrap items-center gap-2 text-slate-300">
+            {tabMediaType === 'image' ? (
+              <span>
+                BG Images:{' '}
+                <strong className={isMaxBgImagesReached ? 'text-amber-300' : 'text-[#00f5d4]'}>
+                  {bgImageCount}/{MAX_OVERLAY_IMAGES}
+                </strong>
+              </span>
+            ) : (
+              <span>
+                BG Videos:{' '}
+                <strong className={isMaxBgVideosReached ? 'text-amber-300' : 'text-[#ff79ba]'}>
+                  {bgVideoCount}/{MAX_OVERLAY_VIDEOS}
+                </strong>
+              </span>
+            )}
+          </div>
+          <span className={isBgStorageFull ? 'text-rose-400 font-semibold' : 'text-slate-400'}>
+            {(usedCombinedBytes / (1024 * 1024)).toFixed(2)} / 200.0 MB
+          </span>
+        </div>
+
+        {bgBanner && (
+          <div
+            className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+              bgBanner.type === 'warning'
+                ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                : 'bg-[#00f5d4]/10 border-[#00f5d4]/30 text-[#00f5d4]'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {bgBanner.type === 'warning' && (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              )}
+              <span>{bgBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBgBanner(null)}
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {isDraftMatchingTab && renderBgDraftEditor()}
+
+        {sortedBgEntries.length > 0 && previewTotalDuration > 0 && (
+          <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400 font-mono">
+              <span className="font-semibold text-slate-300">Background Timeline Coverage</span>
+              <span className="text-cyan-300">{previewTotalDuration.toFixed(1)}s Total · Click to jump</span>
+            </div>
+            <div className="relative h-6 w-full rounded-md bg-slate-900 overflow-hidden border border-slate-800">
+              {sortedBgEntries.map(({ bg, matched, start, end }, idx) => {
+                if (matched.length === 0 || !Number.isFinite(start)) return null;
+                const leftPct = Math.max(0, Math.min(100, (start / previewTotalDuration) * 100));
+                const rawWidthPct = Math.max(0, ((end - start) / previewTotalDuration) * 100);
+                const widthPct = Math.min(100 - leftPct, rawWidthPct);
+                const isActiveSeg = idx === activeEntryIndex;
+                return (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => setPreviewTime(start)}
+                    className={`absolute top-0 bottom-0 border-r border-slate-950/90 transition-all flex items-center justify-center text-[9px] font-bold text-slate-950 overflow-hidden cursor-pointer hover:brightness-110 ${
+                      isActiveSeg
+                        ? 'opacity-100 ring-1 ring-inset ring-white/95 z-[5] brightness-110'
+                        : 'opacity-85'
+                    }`}
+                    style={{
+                      left: `${leftPct}%`,
+                      width: `${widthPct}%`,
+                      minWidth: '3px',
+                      backgroundColor: bg.color,
+                    }}
+                    title={`#${idx + 1} ${bg.name} (${start.toFixed(1)}s – ${end.toFixed(1)}s) — Click to preview`}
+                  >
+                    {widthPct >= 5 && (
+                      <span className="truncate px-0.5 leading-none">
+                        #{idx + 1}
                       </span>
                     )}
                   </button>
                 );
               })}
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)] z-10"
+                style={{ left: `${playheadPct}%` }}
+              />
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Visual Timeline Strip & Chronologically Sorted Background Clips List */}
-      {greenScreenBgClips.length > 0 && (() => {
-        const sortedBgEntries = greenScreenBgClips
-          .map((bg) => {
-            const matched = words.filter((w) => bg.wordIds.includes(w.id));
-            const start = matched.length > 0 ? Math.min(...matched.map((m) => Number(m.start) || 0)) : Number.POSITIVE_INFINITY;
-            const end = matched.length > 0 ? Math.max(...matched.map((m) => Number(m.end) || 0)) : 0;
-            const hasFullscreenOvConflict =
-              !areForegroundOverlaysBypassed &&
-              bg.wordIds.some((wid) => overlayWordOwnerMap.get(wid)?.size === 'fullscreen');
-            return { bg, matched, start, end, hasFullscreenOvConflict };
-          })
-          .sort((a, b) => a.start - b.start);
+        {anyFullscreenOvConflict && (
+          <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            <span>
+              Note: A Fullscreen Foreground Overlay overlaps a background clip timestamp and will appear above the background.
+            </span>
+          </div>
+        )}
 
-        // Determine currently active clip index using the same non-overlapping [start, end) rule as preview
-        const activeEntryIndex = sortedBgEntries.findIndex((entry, i) => {
-          if (entry.matched.length === 0 || !Number.isFinite(entry.start)) return false;
-          const nextEntry = sortedBgEntries[i + 1];
-          const effectiveEnd =
-            nextEntry && Number.isFinite(nextEntry.start)
-              ? Math.min(entry.end, nextEntry.start)
-              : entry.end;
-          const isLast = i === sortedBgEntries.length - 1;
-          return (
-            previewTime >= entry.start &&
-            (isLast ? previewTime <= effectiveEnd : previewTime < effectiveEnd)
-          );
-        });
-
-        const anyFullscreenOvConflict = sortedBgEntries.some((entry) => entry.hasFullscreenOvConflict);
-        const playheadPct =
-          previewTotalDuration > 0
-            ? Math.max(0, Math.min(100, (previewTime / previewTotalDuration) * 100))
-            : 0;
-
-        return (
-          <div className="space-y-2.5">
-            {previewTotalDuration > 0 && (
-              <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400 font-mono">
-                  <span className="font-semibold text-slate-300">Background Timeline Coverage</span>
-                  <span className="text-cyan-300">{previewTotalDuration.toFixed(1)}s Total · Click to jump</span>
-                </div>
-                <div className="relative h-6 w-full rounded-md bg-slate-900 overflow-hidden border border-slate-800">
-                  {sortedBgEntries.map(({ bg, matched, start, end }, idx) => {
-                    if (matched.length === 0 || !Number.isFinite(start)) return null;
-                    const leftPct = Math.max(0, Math.min(100, (start / previewTotalDuration) * 100));
-                    const rawWidthPct = Math.max(0, ((end - start) / previewTotalDuration) * 100);
-                    const widthPct = Math.min(100 - leftPct, rawWidthPct);
-                    const isActiveSeg = idx === activeEntryIndex;
-                    return (
-                      <button
-                        key={bg.id}
-                        type="button"
-                        onClick={() => setPreviewTime(start)}
-                        className={`absolute top-0 bottom-0 border-r border-slate-950/90 transition-all flex items-center justify-center text-[9px] font-bold text-slate-950 overflow-hidden cursor-pointer hover:brightness-110 ${
-                          isActiveSeg
-                            ? 'opacity-100 ring-1 ring-inset ring-white/95 z-[5] brightness-110'
-                            : 'opacity-85'
-                        }`}
-                        style={{
-                          left: `${leftPct}%`,
-                          width: `${widthPct}%`,
-                          minWidth: '3px',
-                          backgroundColor: bg.color,
-                        }}
-                        title={`#${idx + 1} ${bg.name} (${start.toFixed(1)}s – ${end.toFixed(1)}s) — Click to preview`}
-                      >
-                        {widthPct >= 5 && (
-                          <span className="truncate px-0.5 leading-none">
-                            #{idx + 1}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                  {/* Live playhead indicator */}
-                  <div
-                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)] z-10"
-                    style={{ left: `${playheadPct}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {anyFullscreenOvConflict && (
-              <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                <span>
-                  Note: A Fullscreen Foreground Overlay overlaps a background clip timestamp and will appear above the background.
-                </span>
-              </div>
-            )}
-
+        {filteredBgEntries.length === 0 ? (
+          !isDraftMatchingTab && (
+            <div className="text-[11px] text-slate-400 text-center py-3 rounded-xl bg-slate-950/50 border border-slate-800/70">
+              {tabMediaType === 'video' ? 'No BG videos added yet.' : 'No BG images added yet.'}
+            </div>
+          )
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
+              <span className="font-semibold text-slate-200">
+                {tabMediaType === 'video'
+                  ? `Added BG Videos (${filteredBgEntries.length})`
+                  : `Added BG Images (${filteredBgEntries.length})`}
+              </span>
+              <span className="font-mono text-[10px] text-emerald-300">
+                Chronological · Behind presenter
+              </span>
+            </div>
             <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
-                <span className="font-semibold text-slate-200">
-                  Added Background Clips ({bgImageCount} Images • {bgVideoCount} Videos)
-                </span>
-                <span className="font-mono text-[10px] text-emerald-300">
-                  Chronological · Behind presenter
-                </span>
-              </div>
-              <div className="flex flex-col gap-3">
-                {sortedBgEntries.map(({ bg, matched, start, end, hasFullscreenOvConflict }, idx) => {
-                  const timeLabel =
-                    matched.length > 0 && Number.isFinite(start)
-                      ? `${start.toFixed(1)}s – ${end.toFixed(1)}s`
-                      : 'No words';
-                  const isVideo = bg.mediaType === 'video';
-                  const animOpt = OVERLAY_ANIMATION_OPTIONS.find(
-                    (a) => a.id === (bg.animation || 'none')
-                  );
-                  const animLabel =
-                    animOpt && animOpt.id !== 'none' ? animOpt.shortLabel : 'Cut';
-                  const thumbSrc =
-                    overlayThumbMap[bg.id] ||
-                    (bg.previewThumbUrl && bg.previewThumbUrl.length <= 9200 ? bg.previewThumbUrl : '');
-                  const isActiveCard = idx === activeEntryIndex;
-                  return (
-                    <div
-                      key={bg.id}
-                      className={`w-full shrink-0 min-h-[68px] flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 rounded-xl border transition-colors min-w-0 ${
-                        isActiveCard
-                          ? 'bg-emerald-950 border-emerald-400/70'
-                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
-                      }`}
+              {filteredBgEntries.map(({ bg, matched, start, end, hasFullscreenOvConflict }, idx) => {
+                const timeLabel =
+                  matched.length > 0 && Number.isFinite(start)
+                    ? `${start.toFixed(1)}s – ${end.toFixed(1)}s`
+                    : 'No words';
+                const isVideo = bg.mediaType === 'video';
+                const animOpt = OVERLAY_ANIMATION_OPTIONS.find(
+                  (a) => a.id === (bg.animation || 'none')
+                );
+                const animLabel = animOpt && animOpt.id !== 'none' ? animOpt.shortLabel : 'Cut';
+                const thumbSrc =
+                  overlayThumbMap[bg.id] ||
+                  (bg.previewThumbUrl && bg.previewThumbUrl.length <= 9200
+                    ? bg.previewThumbUrl
+                    : '');
+                const globalIdx = sortedBgEntries.findIndex((e) => e.bg.id === bg.id);
+                const isActiveCard = globalIdx >= 0 && globalIdx === activeEntryIndex;
+                return (
+                  <div
+                    key={bg.id}
+                    className={`w-full shrink-0 min-h-[68px] flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 rounded-xl border transition-colors min-w-0 ${
+                      isActiveCard
+                        ? 'bg-emerald-950 border-emerald-400/70'
+                        : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (Number.isFinite(start)) {
+                          setPreviewTime(start);
+                        }
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
+                      title={
+                        Number.isFinite(start)
+                          ? `Jump preview to ${start.toFixed(1)}s`
+                          : bg.name
+                      }
                     >
+                      <span
+                        className="w-6 h-6 rounded-md text-[10px] font-bold font-mono flex items-center justify-center shrink-0 text-slate-950"
+                        style={{ backgroundColor: bg.color }}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <div
+                        className="relative w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+                        style={{ borderColor: bg.color }}
+                      >
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt={bg.name}
+                            width={40}
+                            height={40}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : isVideo ? (
+                          <Video className="w-4 h-4 text-[#ff79ba]" />
+                        ) : (
+                          <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
+                        )}
+                        <span
+                          className={`absolute bottom-0 inset-x-0 bg-black/75 text-[7px] font-bold text-center py-0.5 leading-none ${
+                            isVideo ? 'text-[#ff79ba]' : 'text-[#00f5d4]'
+                          }`}
+                        >
+                          {isVideo ? 'VID' : 'IMG'}
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex-1 flex flex-col gap-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-semibold text-white group-hover:text-[#00f5d4] transition-colors truncate">
+                            {isVideo ? `BG Video #${idx + 1}` : `BG Image #${idx + 1}`}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            ({formatBytesCompact(bg.sizeBytes)})
+                          </span>
+                          {hasFullscreenOvConflict && (
+                            <span
+                              className="px-1 py-0.5 rounded text-[8px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
+                              title="Covered by a Fullscreen Foreground Overlay on overlapping words"
+                            >
+                              OV
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                          {timeLabel} • {bg.wordIds.length}{' '}
+                          {bg.wordIds.length === 1 ? 'word' : 'words'} • {animLabel}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ml-auto">
+                      {isVideo && (
+                        <label
+                          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium select-none cursor-pointer transition-colors ${
+                            bg.removeGreenScreen
+                              ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                          title="Remove green screen from this video if present"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(bg.removeGreenScreen)}
+                            onChange={() => handleToggleBgClipGreenScreen(bg.id)}
+                            className="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer"
+                          />
+                          <span className="whitespace-nowrap">Green Screen</span>
+                        </label>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          if (Number.isFinite(start)) {
-                            setPreviewTime(start);
-                          }
-                        }}
-                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
+                        onClick={() => handleReplaceBgClipClick(bg)}
+                        disabled={Boolean(
+                          replacingBgId || isCompressingBgImage || isUploadingBgVideo
+                        )}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 border border-slate-800 hover:border-amber-400/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
                         title={
-                          Number.isFinite(start)
-                            ? `Jump preview to ${start.toFixed(1)}s`
-                            : bg.name
+                          isVideo
+                            ? 'Replace this background video'
+                            : 'Replace this background image'
                         }
                       >
-                        <span
-                          className="w-6 h-6 rounded-md text-[10px] font-bold font-mono flex items-center justify-center shrink-0 text-slate-950"
-                          style={{ backgroundColor: bg.color }}
-                        >
-                          #{idx + 1}
-                        </span>
-                        <div
-                          className="relative w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
-                          style={{ borderColor: bg.color }}
-                        >
-                          {thumbSrc ? (
-                            <img
-                              src={thumbSrc}
-                              alt={bg.name}
-                              width={40}
-                              height={40}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : isVideo ? (
-                            <Video className="w-4 h-4 text-[#ff79ba]" />
-                          ) : (
-                            <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
-                          )}
-                          <span
-                            className={`absolute bottom-0 inset-x-0 bg-black/75 text-[7px] font-bold text-center py-0.5 leading-none ${
-                              isVideo ? 'text-[#ff79ba]' : 'text-[#00f5d4]'
-                            }`}
-                          >
-                            {isVideo ? 'VID' : 'IMG'}
+                        {replacingBgId === bg.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RotateCw className="w-3 h-3" />
+                        )}
+                        <span>{replacingBgId === bg.id ? 'Replacing...' : 'Replace'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEditBgClip(bg)}
+                        disabled={Boolean(draftBgClip)}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBgClip(bg.id)}
+                        className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 cursor-pointer"
+                        title="Delete background clip and unlock its words"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {isVideo && bg.removeGreenScreen && (
+                      <div className="w-full pt-2 mt-0.5 border-t border-slate-800/80 flex flex-col gap-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>Green Screen Sensitivity</span>
+                          <span className="font-mono text-emerald-300 tabular-nums">
+                            {Math.round((bg.greenScreenSensitivity ?? 0.08) * 100)}%
                           </span>
                         </div>
-                        <div className="min-w-0 flex-1 flex flex-col gap-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs font-semibold text-white group-hover:text-[#00f5d4] transition-colors truncate">
-                              {isVideo ? `BG Video #${idx + 1}` : `BG Image #${idx + 1}`}
-                            </span>
-                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                              ({formatBytesCompact(bg.sizeBytes)})
-                            </span>
-                            {hasFullscreenOvConflict && (
-                              <span
-                                className="px-1 py-0.5 rounded text-[8px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
-                                title="Covered by a Fullscreen Foreground Overlay on overlapping words"
-                              >
-                                OV
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-400 font-mono truncate">
-                            {timeLabel} • {bg.wordIds.length} {bg.wordIds.length === 1 ? 'word' : 'words'} • {animLabel}
-                          </div>
-                        </div>
-                      </button>
-                      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ml-auto">
-                        {isVideo && (
-                          <label
-                            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium select-none cursor-pointer transition-colors ${
-                              bg.removeGreenScreen
-                                ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
-                                : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                            }`}
-                            title="Remove green screen from this video if present"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={Boolean(bg.removeGreenScreen)}
-                              onChange={() => handleToggleBgClipGreenScreen(bg.id)}
-                              className="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer"
-                            />
-                            <span className="whitespace-nowrap">Green Screen</span>
-                          </label>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleReplaceBgClipClick(bg)}
-                          disabled={Boolean(replacingBgId || isCompressingBgImage || isUploadingBgVideo)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 border border-slate-800 hover:border-amber-400/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
-                          title={isVideo ? 'Replace this background video' : 'Replace this background image'}
-                        >
-                          {replacingBgId === bg.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <RotateCw className="w-3 h-3" />
-                          )}
-                          <span>{replacingBgId === bg.id ? 'Replacing...' : 'Replace'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleEditBgClip(bg)}
-                          disabled={Boolean(draftBgClip)}
-                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteBgClip(bg.id)}
-                          className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 cursor-pointer"
-                          title="Delete background clip and unlock its words"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <input
+                          type="range"
+                          min={0.02}
+                          max={0.42}
+                          step={0.01}
+                          value={bg.greenScreenSensitivity ?? 0.08}
+                          onChange={(e) =>
+                            handleBgClipGreenScreenSensitivityChange(
+                              bg.id,
+                              Number(e.target.value)
+                            )
+                          }
+                          className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                        />
                       </div>
-                      {isVideo && bg.removeGreenScreen && (
-                        <div className="w-full pt-2 mt-0.5 border-t border-slate-800/80 flex flex-col gap-1">
-                          <div className="flex items-center justify-between text-[11px] text-slate-400">
-                            <span>Green Screen Sensitivity</span>
-                            <span className="font-mono text-emerald-300 tabular-nums">
-                              {Math.round((bg.greenScreenSensitivity ?? 0.08) * 100)}%
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.02}
-                            max={0.42}
-                            step={0.01}
-                            value={bg.greenScreenSensitivity ?? 0.08}
-                            onChange={(e) =>
-                              handleBgClipGreenScreenSensitivityChange(
-                                bg.id,
-                                Number(e.target.value)
-                              )
-                            }
-                            className="w-full h-1.5 accent-emerald-400 cursor-pointer"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
-        );
-      })()}
-    </div>
-  );
-
-  // Shifted Advanced Features: Image & Video Overlay Option (placed outside & below BG Image/Video layout)
-  const renderForegroundOverlaysPanel = () => (
-    <div className="mt-[50px] p-4 rounded-2xl border border-slate-800 bg-slate-900 flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-col gap-1 min-w-0">
-          <span className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-[#00f5d4] shrink-0" />
-            <span>Image &amp; Video Overlays</span>
-          </span>
-          <span className="text-[11px] text-slate-400 block">
-            {showAdvancedFeatures
-              ? `Add up to ${MAX_OVERLAY_IMAGES} images & ${MAX_OVERLAY_VIDEOS} video clips (max 3s, 4 MB).`
-              : 'Add image or 3s video overlays on top of selected spoken words.'}
-          </span>
-        </div>
-        {!showAdvancedFeatures ? (
-          <button
-            type="button"
-            onClick={() => setShowAdvancedFeatures(true)}
-            className="text-[11px] font-medium text-[#00f5d4] hover:text-[#00e5ff] underline underline-offset-2 tracking-wide transition-colors cursor-pointer shrink-0"
-          >
-            Advanced Features
-          </button>
-        ) : overlays.length === 0 && !draftOverlay ? (
-          <button
-            type="button"
-            onClick={() => setShowAdvancedFeatures(false)}
-            className="text-[10px] font-medium text-slate-400 hover:text-slate-200 underline underline-offset-2 tracking-wide transition-colors cursor-pointer shrink-0"
-          >
-            Hide Advanced
-          </button>
-        ) : null}
+        )}
       </div>
+    );
+  };
 
-      {/* Combined Storage & Overlay Quota Bar (Visible only in Advanced Features) */}
-      {showAdvancedFeatures && (
+  const renderOverlayTabContent = (tabMediaType: 'image' | 'video') => {
+    const filteredOverlays = overlays.filter((ov) =>
+      tabMediaType === 'video' ? ov.mediaType === 'video' : ov.mediaType !== 'video'
+    );
+    const isDraftMatchingTab =
+      Boolean(draftOverlay) &&
+      (tabMediaType === 'video'
+        ? draftOverlay?.mediaType === 'video'
+        : draftOverlay?.mediaType !== 'video');
+
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-[#00f5d4] shrink-0" />
+              <span>
+                {tabMediaType === 'video' ? 'Overlay Videos (Max 3s)' : 'Overlay Images'}
+              </span>
+            </span>
+            <span className="text-[11px] text-slate-400 block">
+              {tabMediaType === 'video'
+                ? `Add up to ${MAX_OVERLAY_VIDEOS} muted 3s video clips (max 4 MB) on selected words.`
+                : `Add up to ${MAX_OVERLAY_IMAGES} image overlays on top of selected spoken words.`}
+            </span>
+          </div>
+
+          {tabMediaType === 'image' ? (
+            <button
+              type="button"
+              onClick={handleAddOverlayClick}
+              disabled={
+                canUseImageOverlays &&
+                (isCompressingOverlay ||
+                  isUploadingVideoOverlay ||
+                  Boolean(draftOverlay) ||
+                  isOvMaxImagesReached ||
+                  isOvStorageFull)
+              }
+              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
+                !canUseImageOverlays
+                  ? 'bg-slate-950 border-cyan-500/30 text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer'
+                  : isCompressingOverlay ||
+                    isUploadingVideoOverlay ||
+                    Boolean(draftOverlay) ||
+                    isOvMaxImagesReached ||
+                    isOvStorageFull
+                  ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
+                  : 'bg-[#00f5d4]/15 hover:bg-[#00f5d4]/25 text-[#00f5d4] border-[#00f5d4]/50 cursor-pointer'
+              }`}
+              title={
+                !canUseImageOverlays
+                  ? 'Requires 1 Month Access Pass or higher'
+                  : overlayRate <= 0
+                  ? 'Import an image overlay (Free)'
+                  : `Import an image overlay (${overlayRate.toFixed(2)} Credits per image)`
+              }
+            >
+              {!canUseImageOverlays ? (
+                <Lock className="w-3 h-3 text-cyan-400 shrink-0" />
+              ) : isCompressingOverlay ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{isCompressingOverlay ? 'Compressing...' : '+ Add Overlay'}</span>
+              {!canUseImageOverlays && (
+                <span className="text-[9px] font-mono text-cyan-300 ml-0.5">1M+</span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleAddVideoOverlayClick}
+              disabled={
+                canUseVideoOverlays &&
+                (isCompressingOverlay ||
+                  isUploadingVideoOverlay ||
+                  Boolean(draftOverlay) ||
+                  isOvMaxVideosReached ||
+                  isOvStorageFull)
+              }
+              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
+                !canUseVideoOverlays
+                  ? 'bg-slate-950 border-fuchsia-500/30 text-slate-300 hover:border-fuchsia-400/60 hover:text-fuchsia-200 cursor-pointer'
+                  : isCompressingOverlay ||
+                    isUploadingVideoOverlay ||
+                    Boolean(draftOverlay) ||
+                    isOvMaxVideosReached ||
+                    isOvStorageFull
+                  ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
+                  : 'bg-[#f72585]/15 hover:bg-[#f72585]/25 text-[#ff6eb4] border-[#f72585]/50 cursor-pointer'
+              }`}
+              title={
+                !canUseVideoOverlays
+                  ? 'Requires 3 Months Access Pass or VIP'
+                  : videoOverlayRate <= 0
+                  ? 'Upload a 3-second video overlay clip up to 4 MB (Free)'
+                  : `Upload a 3-second video overlay clip up to 4 MB (${videoOverlayRate.toFixed(2)} Credits per clip)`
+              }
+            >
+              {!canUseVideoOverlays ? (
+                <Lock className="w-3 h-3 text-fuchsia-400 shrink-0" />
+              ) : isUploadingVideoOverlay ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Video className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{isUploadingVideoOverlay ? 'Compressing Video...' : '+ Add Video (3s)'}</span>
+              {!canUseVideoOverlays && (
+                <span className="text-[9px] font-mono text-fuchsia-300 ml-0.5">3M+</span>
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* Combined Storage & Overlay Quota Bar */}
         <div
-          className={`p-3.5 rounded-xl border text-xs flex flex-col gap-3 ${
-            isOvStorageFull
-              ? 'bg-rose-950 border-rose-500/40'
-              : 'bg-slate-950 border-slate-800'
+          className={`p-3 rounded-xl border text-xs flex flex-col gap-2.5 ${
+            isOvStorageFull ? 'bg-rose-950 border-rose-500/40' : 'bg-slate-950 border-slate-800'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-              <Layers className="w-3.5 h-3.5 text-[#00f5d4] shrink-0" />
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-slate-300">
-                Combined Size:{' '}
+                {tabMediaType === 'image' ? (
+                  <>
+                    Images: <strong className="text-[#00f5d4]">{allImageOverlayCount}/{MAX_OVERLAY_IMAGES}</strong>
+                  </>
+                ) : (
+                  <>
+                    Videos: <strong className="text-[#ff79ba]">{allVideoOverlayCount}/{MAX_OVERLAY_VIDEOS}</strong>
+                  </>
+                )}
+              </span>
+              <span className="text-slate-600">•</span>
+              <span className="text-slate-300">
                 <strong className={isOvStorageFull ? 'text-rose-400' : 'text-white'}>
-                  {(usedOvCombinedBytes / (1024 * 1024)).toFixed(2)} MB
+                  {(usedOvCombinedBytes / (1024 * 1024)).toFixed(2)}
                 </strong>{' '}
                 / 200.0 MB
               </span>
-              <span className="text-slate-600">•</span>
-              <span className="text-slate-300">
-                Images: <strong className="text-[#00f5d4]">{allImageOverlayCount}/{MAX_OVERLAY_IMAGES}</strong>
-              </span>
-              <span className="text-slate-600">•</span>
-              <span className="text-slate-300">
-                Videos: <strong className="text-[#ff79ba]">{allVideoOverlayCount}/{MAX_OVERLAY_VIDEOS}</strong>
-              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-slate-400">
-                {overlayRate <= 0 ? (
+                {tabMediaType === 'image' ? (
+                  overlayRate <= 0 ? (
+                    <span className="text-emerald-400 font-bold">FREE</span>
+                  ) : (
+                    `${overlayRate.toFixed(2)} Credits/Image`
+                  )
+                ) : videoOverlayRate <= 0 ? (
                   <span className="text-emerald-400 font-bold">FREE</span>
                 ) : (
-                  `${overlayRate.toFixed(2)} Credits`
+                  `${videoOverlayRate.toFixed(2)} Credits/Video`
                 )}
-                /Image •{' '}
-                {videoOverlayRate <= 0 ? (
-                  <span className="text-emerald-400 font-bold">FREE</span>
-                ) : (
-                  `${videoOverlayRate.toFixed(2)} Credits`
-                )}
-                /Video
               </span>
-              {overlays.length > 0 && (
-                totalOverlayCredits <= 0 ? (
+              {overlays.length > 0 &&
+                (totalOverlayCredits <= 0 ? (
                   <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
                     FREE
                   </span>
@@ -2856,8 +3007,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   <span className="px-2 py-0.5 rounded bg-[#00f5d4]/15 border border-[#00f5d4]/30 text-[#00f5d4] font-semibold">
                     +{totalOverlayCredits.toFixed(2)} Credits
                   </span>
-                )
-              )}
+                ))}
             </div>
           </div>
           <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
@@ -2881,1124 +3031,957 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             </div>
           )}
         </div>
-      )}
 
-      {/* Image & Video Overlay Buttons shown only after opening Advanced Features */}
-      {showAdvancedFeatures && (
-        <div className="flex flex-wrap items-center gap-3 py-1">
-          <button
-            type="button"
-            onClick={handleAddOverlayClick}
-            disabled={canUseImageOverlays && (isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxImagesReached || isOvStorageFull)}
-            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-              !canUseImageOverlays
-                ? 'bg-slate-950 border-cyan-500/30 text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer'
-                : isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxImagesReached || isOvStorageFull
-                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
-                : 'bg-[#00f5d4]/15 hover:bg-[#00f5d4]/25 text-[#00f5d4] border-[#00f5d4]/50 cursor-pointer'
+        {/* Status / Warning Banner */}
+        {ovStatusBanner && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+              ovStatusBanner.type === 'warning'
+                ? 'bg-amber-950 border-amber-500/40 text-amber-200'
+                : 'bg-slate-950 border-[#00f5d4]/35 text-[#00f5d4]'
             }`}
-            title={!canUseImageOverlays ? 'Requires 1 Month Access Pass or higher' : overlayRate <= 0 ? 'Import an image overlay (Free)' : `Import an image overlay (${overlayRate.toFixed(2)} Credits per image)`}
           >
-            {!canUseImageOverlays ? (
-              <Lock className="w-3 h-3 text-cyan-400 shrink-0" />
-            ) : isCompressingOverlay ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>
-              {isCompressingOverlay ? 'Compressing...' : '+ Add Overlay'}
-            </span>
-            {!canUseImageOverlays && (
-              <span className="text-[9px] font-mono text-cyan-300 ml-0.5">1M+</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleAddVideoOverlayClick}
-            disabled={canUseVideoOverlays && (isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxVideosReached || isOvStorageFull)}
-            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-              !canUseVideoOverlays
-                ? 'bg-slate-950 border-fuchsia-500/30 text-slate-300 hover:border-fuchsia-400/60 hover:text-fuchsia-200 cursor-pointer'
-                : isCompressingOverlay || isUploadingVideoOverlay || Boolean(draftOverlay) || isOvMaxVideosReached || isOvStorageFull
-                ? 'bg-slate-950 border-slate-800 text-slate-600 cursor-not-allowed'
-                : 'bg-[#f72585]/15 hover:bg-[#f72585]/25 text-[#ff6eb4] border-[#f72585]/50 cursor-pointer'
-            }`}
-            title={!canUseVideoOverlays ? 'Requires 3 Months Access Pass or VIP' : videoOverlayRate <= 0 ? 'Upload a 3-second video overlay clip up to 4 MB (Free)' : `Upload a 3-second video overlay clip up to 4 MB (${videoOverlayRate.toFixed(2)} Credits per clip)`}
-          >
-            {!canUseVideoOverlays ? (
-              <Lock className="w-3 h-3 text-fuchsia-400 shrink-0" />
-            ) : isUploadingVideoOverlay ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <Video className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>
-              {isUploadingVideoOverlay ? 'Compressing Video...' : '+ Add Video (3s)'}
-            </span>
-            {!canUseVideoOverlays && (
-              <span className="text-[9px] font-mono text-fuchsia-300 ml-0.5">3M+</span>
-            )}
-          </button>
-        </div>
-      )}
-
-      {/* Status / Warning Banner */}
-      {ovStatusBanner && (
-        <div
-          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
-            ovStatusBanner.type === 'warning'
-              ? 'bg-amber-950 border-amber-500/40 text-amber-200'
-              : 'bg-slate-950 border-[#00f5d4]/35 text-[#00f5d4]'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {ovStatusBanner.type === 'warning' && (
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-            )}
-            <span>{ovStatusBanner.text}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              {ovStatusBanner.type === 'warning' && (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              )}
+              <span>{ovStatusBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOvStatusBanner(null)}
+              className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setOvStatusBanner(null)}
-            className="text-slate-400 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+        )}
 
-      {/* Active Overlay Configuration & Word Selection Panel */}
-      {showAdvancedFeatures && draftOverlay && (
-        <div className="p-4 rounded-2xl bg-[#0d1524] border border-[#00f5d4]/50 flex flex-col gap-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
-                style={{ borderColor: draftOverlay.color }}
-              >
-                {(overlayThumbMap[draftOverlay.id] || (draftOverlay.previewThumbUrl && draftOverlay.previewThumbUrl.length <= 9200 ? draftOverlay.previewThumbUrl : '')) ? (
-                  <img
-                    src={overlayThumbMap[draftOverlay.id] || draftOverlay.previewThumbUrl}
-                    alt={draftOverlay.name}
-                    width={56}
-                    height={56}
-                    decoding="async"
-                    className="w-full h-full object-cover"
-                  />
-                ) : draftOverlay.mediaType === 'video' ? (
-                  <Video className="w-5 h-5 text-[#ff79ba]" />
-                ) : (
-                  <ImagePlus className="w-5 h-5 text-[#00f5d4]" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold text-white truncate max-w-[160px]">
-                    {draftOverlay.name}
-                  </span>
+        {/* Active Overlay Configuration & Word Selection Panel */}
+        {isDraftMatchingTab && draftOverlay && (
+          <div className="p-4 rounded-2xl bg-[#0d1524] border border-[#00f5d4]/50 flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+                  style={{ borderColor: draftOverlay.color }}
+                >
+                  {(overlayThumbMap[draftOverlay.id] ||
+                    (draftOverlay.previewThumbUrl && draftOverlay.previewThumbUrl.length <= 9200
+                      ? draftOverlay.previewThumbUrl
+                      : '')) ? (
+                    <img
+                      src={overlayThumbMap[draftOverlay.id] || draftOverlay.previewThumbUrl}
+                      alt={draftOverlay.name}
+                      width={56}
+                      height={56}
+                      decoding="async"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : draftOverlay.mediaType === 'video' ? (
+                    <Video className="w-5 h-5 text-[#ff79ba]" />
+                  ) : (
+                    <ImagePlus className="w-5 h-5 text-[#00f5d4]" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                      {draftOverlay.name}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {/* Compact In & Out Animation Dropdown */}
-              <div className="relative">
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {/* Compact In & Out Animation Dropdown */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsOvAnimDropdownOpen((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      (draftOverlay.animation || 'none') !== 'none'
+                        ? 'bg-[#00f5d4]/15 border-[#00f5d4]/50 text-[#00f5d4]'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white hover:border-slate-600'
+                    }`}
+                    title="Select In & Out animation for this overlay"
+                  >
+                    <Film className="w-3 h-3 shrink-0 opacity-80" />
+                    <span>
+                      {OVERLAY_ANIMATION_OPTIONS.find(
+                        (a) => a.id === (draftOverlay.animation || 'none')
+                      )?.shortLabel || 'Animation'}
+                    </span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform ${
+                        isOvAnimDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {isOvAnimDropdownOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={() => setIsOvAnimDropdownOpen(false)}
+                      />
+                      <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-44 rounded-xl bg-slate-950 border border-[#00f5d4]/40 shadow-2xl p-1 z-30">
+                        <div className="px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800/80 mb-0.5">
+                          In &amp; Out Animation
+                        </div>
+                        {OVERLAY_ANIMATION_OPTIONS.map((opt) => {
+                          const isSelected = (draftOverlay.animation || 'none') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                setDraftOverlay({ ...draftOverlay, animation: opt.id });
+                                setIsOvAnimDropdownOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#00f5d4]/20 text-[#00f5d4]'
+                                  : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {isSelected && <Check className="w-3 h-3 text-[#00f5d4]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setIsOvAnimDropdownOpen((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                    (draftOverlay.animation || 'none') !== 'none'
-                      ? 'bg-[#00f5d4]/15 border-[#00f5d4]/50 text-[#00f5d4]'
-                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white hover:border-slate-600'
-                  }`}
-                  title="Select In & Out animation for this overlay"
+                  onClick={handleCancelDraftOverlay}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 cursor-pointer transition-colors"
                 >
-                  <Film className="w-3 h-3 shrink-0 opacity-80" />
-                  <span>
-                    {OVERLAY_ANIMATION_OPTIONS.find(
-                      (a) => a.id === (draftOverlay.animation || 'none')
-                    )?.shortLabel || 'Animation'}
-                  </span>
-                  <ChevronDown
-                    className={`w-3 h-3 transition-transform ${
-                      isOvAnimDropdownOpen ? 'rotate-180' : ''
-                    }`}
-                  />
+                  Cancel
                 </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDraftOverlay}
+                  disabled={draftOverlay.wordIds.length === 0}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    draftOverlay.wordIds.length === 0
+                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      : 'bg-[#00f5d4] hover:bg-[#00e5ff] text-slate-950 cursor-pointer'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Done</span>
+                </button>
+              </div>
+            </div>
 
-                {isOvAnimDropdownOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-20"
-                      onClick={() => setIsOvAnimDropdownOpen(false)}
-                    />
-                    <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-44 rounded-xl bg-slate-950 border border-[#00f5d4]/40 shadow-2xl p-1 z-30">
-                      <div className="px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800/80 mb-0.5">
-                        In &amp; Out Animation
-                      </div>
-                      {OVERLAY_ANIMATION_OPTIONS.map((opt) => {
-                        const isSelected = (draftOverlay.animation || 'none') === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              setDraftOverlay({ ...draftOverlay, animation: opt.id });
-                              setIsOvAnimDropdownOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#00f5d4]/20 text-[#00f5d4]'
-                                : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                            }`}
-                          >
-                            <span>{opt.label}</span>
-                            {isSelected && <Check className="w-3 h-3 text-[#00f5d4]" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
+            {/* Placement Controls: Video (Top / Bottom / Full Screen) vs Image (Size + Position) */}
+            {draftOverlay.mediaType === 'video' ? (
+              <div className="pt-3 border-t border-slate-800 flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Video Overlay Placement (Muted • Max 3s)
+                  </span>
+                  <span className="text-[10px] font-mono text-[#ff79ba]">
+                    {(() => {
+                      const clipDur = draftOverlay.duration || 0;
+                      const matchedDraft = words.filter((w) =>
+                        draftOverlay.wordIds.includes(w.id)
+                      );
+                      if (clipDur > 0 && matchedDraft.length > 0) {
+                        const dStart = Math.min(...matchedDraft.map((m) => Number(m.start) || 0));
+                        const dEnd = Math.max(...matchedDraft.map((m) => Number(m.end) || 0));
+                        const targetDur = Math.max(0.12, dEnd - dStart);
+                        if (targetDur < clipDur - 0.01) {
+                          const spd = clipDur / targetDur;
+                          return `${clipDur.toFixed(1)}s Clip • ${spd.toFixed(2)}x Speed`;
+                        }
+                        return `${clipDur.toFixed(1)}s Clip • 1x Loop`;
+                      }
+                      return clipDur ? `${clipDur.toFixed(1)}s Clip` : 'Video Clip';
+                    })()}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'top', label: 'Top', size: 'large' as OverlaySize, position: 'top' as OverlayPosition },
+                    { id: 'bottom', label: 'Bottom', size: 'large' as OverlaySize, position: 'bottom' as OverlayPosition },
+                    { id: 'fullscreen', label: 'Full Screen', size: 'fullscreen' as OverlaySize, position: 'center' as OverlayPosition },
+                  ].map((opt) => {
+                    const isActive =
+                      opt.size === 'fullscreen'
+                        ? draftOverlay.size === 'fullscreen'
+                        : draftOverlay.size !== 'fullscreen' && draftOverlay.position === opt.position;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setDraftOverlay({
+                            ...draftOverlay,
+                            size: opt.size,
+                            position: opt.position,
+                          })
+                        }
+                        className={`py-2 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[#f72585] bg-[#f72585]/20 text-[#ff79ba]'
+                            : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800">
+                <div className="flex flex-col gap-2">
+                  <span className="text-[11px] font-medium text-slate-400 block">
+                    Overlay Size
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'medium', label: 'Medium' },
+                        { id: 'large', label: 'Large' },
+                        { id: 'fullscreen', label: 'Full Screen' },
+                      ] as { id: OverlaySize; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setDraftOverlay({ ...draftOverlay, size: opt.id })
+                        }
+                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          draftOverlay.size === opt.id
+                            ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4]'
+                            : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div
+                  className={`flex flex-col gap-2 ${
+                    draftOverlay.size === 'fullscreen'
+                      ? 'opacity-40 pointer-events-none select-none'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Overlay Position
+                    </span>
+                    {draftOverlay.size === 'fullscreen' && (
+                      <span className="text-[10px] font-mono text-[#00f5d4]">
+                        Covers Full Frame
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'top', label: 'Top' },
+                        { id: 'center', label: 'Center' },
+                        { id: 'bottom', label: 'Bottom' },
+                      ] as { id: OverlayPosition; label: string }[]
+                    ).map((pos) => (
+                      <button
+                        key={pos.id}
+                        type="button"
+                        disabled={draftOverlay.size === 'fullscreen'}
+                        onClick={() =>
+                          setDraftOverlay({ ...draftOverlay, position: pos.id })
+                        }
+                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          draftOverlay.position === pos.id
+                            ? 'border-[#f72585] bg-[#f72585]/20 text-[#ff79ba]'
+                            : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {pos.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Contiguous Spoken Word Selector for Active Overlay */}
+            <div className="pt-3 border-t border-slate-800 flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span className="text-[#00f5d4] font-medium">
+                  Overlay Selection Mode Active — Select continuous words:
+                </span>
+                {draftOverlay.wordIds.length > 0 && (
+                  <span className="font-mono text-[#00f5d4]">
+                    {(() => {
+                      const m = words.filter((w) => draftOverlay.wordIds.includes(w.id));
+                      return m.length > 0
+                        ? `${Math.min(...m.map((x) => x.start)).toFixed(1)}s – ${Math.max(
+                            ...m.map((x) => x.end)
+                          ).toFixed(1)}s`
+                        : '';
+                    })()}
+                  </span>
                 )}
               </div>
+              <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto pr-1">
+                {words.map((item, idx) => {
+                  const ownerOverlay = lockedOvWordOwnerMap.get(item.id);
+                  const isLockedByOther = Boolean(ownerOverlay);
+                  const isBookedByBg = bgClipWordOwnerMap.has(item.id);
+                  const { minIdx, maxIdx, selectedSet } = draftOvSelectionBounds;
+                  const isSelectedForDraft = selectedSet.has(item.id);
+                  const isBoundarySelected =
+                    isSelectedForDraft && (idx === minIdx || idx === maxIdx);
+                  const isInnerSelected =
+                    isSelectedForDraft && idx > minIdx && idx < maxIdx;
+                  const isAdjacentAvailable =
+                    !isLockedByOther &&
+                    !isSelectedForDraft &&
+                    (selectedSet.size === 0 || idx === minIdx - 1 || idx === maxIdx + 1);
+                  const isClickable =
+                    !isLockedByOther &&
+                    (isSelectedForDraft || isAdjacentAvailable);
 
-              <button
-                type="button"
-                onClick={handleCancelDraftOverlay}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 cursor-pointer transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveDraftOverlay}
-                disabled={draftOverlay.wordIds.length === 0}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  draftOverlay.wordIds.length === 0
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-[#00f5d4] hover:bg-[#00e5ff] text-slate-950 cursor-pointer'
-                }`}
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>Done</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Placement Controls: Video (Top / Bottom / Full Screen) vs Image (Size + Position) */}
-          {draftOverlay.mediaType === 'video' ? (
-            <div className="pt-3 border-t border-slate-800 flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-slate-400">
-                  Video Overlay Placement (Muted • Max 3s)
-                </span>
-                <span className="text-[10px] font-mono text-[#ff79ba]">
-                  {(() => {
-                    const clipDur = draftOverlay.duration || 0;
-                    const matchedDraft = words.filter((w) => draftOverlay.wordIds.includes(w.id));
-                    if (clipDur > 0 && matchedDraft.length > 0) {
-                      const dStart = Math.min(...matchedDraft.map((m) => Number(m.start) || 0));
-                      const dEnd = Math.max(...matchedDraft.map((m) => Number(m.end) || 0));
-                      const targetDur = Math.max(0.12, dEnd - dStart);
-                      if (targetDur < clipDur - 0.01) {
-                        const spd = clipDur / targetDur;
-                        return `${clipDur.toFixed(1)}s Clip • ${spd.toFixed(2)}x Speed`;
-                      }
-                      return `${clipDur.toFixed(1)}s Clip • 1x Loop`;
-                    }
-                    return clipDur ? `${clipDur.toFixed(1)}s Clip` : 'Video Clip';
-                  })()}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: 'top', label: 'Top', size: 'large' as OverlaySize, position: 'top' as OverlayPosition },
-                  { id: 'bottom', label: 'Bottom', size: 'large' as OverlaySize, position: 'bottom' as OverlayPosition },
-                  { id: 'fullscreen', label: 'Full Screen', size: 'fullscreen' as OverlaySize, position: 'center' as OverlayPosition },
-                ].map((opt) => {
-                  const isActive =
-                    opt.size === 'fullscreen'
-                      ? draftOverlay.size === 'fullscreen'
-                      : draftOverlay.size !== 'fullscreen' && draftOverlay.position === opt.position;
                   return (
                     <button
-                      key={opt.id}
+                      key={item.id}
                       type="button"
-                      onClick={() =>
-                        setDraftOverlay({
-                          ...draftOverlay,
-                          size: opt.size,
-                          position: opt.position,
-                        })
+                      disabled={!isClickable}
+                      onClick={() => handleToggleWordForOvDraft(item, idx)}
+                      title={
+                        isLockedByOther && ownerOverlay
+                          ? isBookedByBg
+                            ? `Already booked by ${ownerOverlay.mediaType === 'video' ? 'BG Video' : 'BG Image'}: ${ownerOverlay.name}`
+                            : `Already booked by ${ownerOverlay.mediaType === 'video' ? 'Video Overlay' : 'Image Overlay'}: ${ownerOverlay.name}`
+                          : undefined
                       }
-                      className={`py-2 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                        isActive
-                          ? 'border-[#f72585] bg-[#f72585]/20 text-[#ff79ba]'
-                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors text-left ${
+                        isLockedByOther
+                          ? 'bg-slate-950/50 border-slate-800/60 text-slate-600 opacity-35 cursor-not-allowed select-none'
+                          : isSelectedForDraft
+                          ? 'bg-[#00f5d4]/15 border-[#00f5d4] text-white cursor-pointer'
+                          : isAdjacentAvailable
+                          ? 'bg-slate-800 hover:bg-slate-750 border-slate-600 hover:border-[#00f5d4]/70 cursor-pointer'
+                          : 'bg-slate-900/30 border-slate-800/50 opacity-35 cursor-not-allowed'
                       }`}
                     >
-                      {opt.label}
+                      {isLockedByOther && ownerOverlay ? (
+                        <span
+                          className="w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0"
+                          style={{
+                            borderColor: ownerOverlay.color,
+                            backgroundColor: `${ownerOverlay.color}22`,
+                          }}
+                        >
+                          <Lock className="w-2.5 h-2.5" style={{ color: ownerOverlay.color }} />
+                        </span>
+                      ) : (
+                        <span
+                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 transition-colors ${
+                            isSelectedForDraft
+                              ? 'bg-[#00f5d4] border-[#00f5d4] text-slate-950'
+                              : isAdjacentAvailable
+                              ? 'bg-slate-950 border-slate-500'
+                              : 'bg-slate-950/60 border-slate-800'
+                          }`}
+                        >
+                          {isSelectedForDraft && (
+                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                          )}
+                        </span>
+                      )}
+
+                      <span
+                        className={`font-hind ${
+                          isSelectedForDraft
+                            ? 'text-[#00f5d4] font-semibold'
+                            : isLockedByOther
+                            ? 'text-slate-500 line-through decoration-slate-600/70'
+                            : 'text-slate-100'
+                        }`}
+                      >
+                        {item.word}
+                      </span>
+
+                      <span className="text-[9px] font-mono text-slate-500">
+                        {item.start}s
+                      </span>
+
+                      {isLockedByOther && isBookedByBg && (
+                        <span
+                          className="px-1 py-0.5 rounded text-[8px] font-bold bg-slate-800 text-slate-400 border border-slate-700 font-mono"
+                          title="Already booked by Green Screen BG Image/Video"
+                        >
+                          BG
+                        </span>
+                      )}
+
+                      {isBoundarySelected && (
+                        <span className="text-[9px] font-mono text-[#00f5d4] opacity-80">
+                          edge
+                        </span>
+                      )}
+                      {isInnerSelected && (
+                        <span className="text-[9px] font-mono text-slate-400">
+                          in
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800">
-              <div className="flex flex-col gap-2">
-                <span className="text-[11px] font-medium text-slate-400 block">
-                  Overlay Size
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'medium', label: 'Medium' },
-                      { id: 'large', label: 'Large' },
-                      { id: 'fullscreen', label: 'Full Screen' },
-                    ] as { id: OverlaySize; label: string }[]
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() =>
-                        setDraftOverlay({ ...draftOverlay, size: opt.id })
-                      }
-                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                        draftOverlay.size === opt.id
-                          ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4]'
-                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+          </div>
+        )}
 
-              <div
-                className={`flex flex-col gap-2 ${
-                  draftOverlay.size === 'fullscreen'
-                    ? 'opacity-40 pointer-events-none select-none'
-                    : ''
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-slate-400">
-                    Overlay Position
-                  </span>
-                  {draftOverlay.size === 'fullscreen' && (
-                    <span className="text-[10px] font-mono text-[#00f5d4]">
-                      Covers Full Frame
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'top', label: 'Top' },
-                      { id: 'center', label: 'Center' },
-                      { id: 'bottom', label: 'Bottom' },
-                    ] as { id: OverlayPosition; label: string }[]
-                  ).map((pos) => (
-                    <button
-                      key={pos.id}
-                      type="button"
-                      disabled={draftOverlay.size === 'fullscreen'}
-                      onClick={() =>
-                        setDraftOverlay({ ...draftOverlay, position: pos.id })
-                      }
-                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                        draftOverlay.position === pos.id
-                          ? 'border-[#f72585] bg-[#f72585]/20 text-[#ff79ba]'
-                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {pos.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+        {/* Saved Filtered Overlays Strip */}
+        {filteredOverlays.length === 0 ? (
+          !isDraftMatchingTab && (
+            <div className="text-[11px] text-slate-400 text-center py-3 rounded-xl bg-slate-950/50 border border-slate-800/70">
+              {tabMediaType === 'video' ? 'No video overlays added yet.' : 'No image overlays added yet.'}
             </div>
-          )}
-
-          {/* Contiguous Spoken Word Selector for Active Overlay */}
-          <div className="pt-3 border-t border-slate-800 flex flex-col gap-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-              <span className="text-[#00f5d4] font-medium">
-                Overlay Selection Mode Active — Select continuous words:
+          )
+        ) : (
+          <div className="pt-3 border-t border-slate-800 flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
+              <span className="font-semibold uppercase tracking-wider text-slate-300">
+                {tabMediaType === 'video'
+                  ? `Added Overlay Videos (${filteredOverlays.length})`
+                  : `Added Overlay Images (${filteredOverlays.length})`}
               </span>
-              {draftOverlay.wordIds.length > 0 && (
-                <span className="font-mono text-[#00f5d4]">
-                  {(() => {
-                    const m = words.filter((w) => draftOverlay.wordIds.includes(w.id));
-                    return m.length > 0
-                      ? `${Math.min(...m.map((x) => x.start)).toFixed(1)}s – ${Math.max(
-                          ...m.map((x) => x.end)
-                        ).toFixed(1)}s`
-                      : '';
-                  })()}
-                </span>
-              )}
+              <span className="font-mono text-[#00f5d4]">
+                Subtitles always stay on top layer
+              </span>
             </div>
-            <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto pr-1">
-              {words.map((item, idx) => {
-                const ownerOverlay = lockedOvWordOwnerMap.get(item.id);
-                const isLockedByOther = Boolean(ownerOverlay);
-                const isBookedByBg = bgClipWordOwnerMap.has(item.id);
-                const { minIdx, maxIdx, selectedSet } = draftOvSelectionBounds;
-                const isSelectedForDraft = selectedSet.has(item.id);
-                const isBoundarySelected =
-                  isSelectedForDraft && (idx === minIdx || idx === maxIdx);
-                const isInnerSelected =
-                  isSelectedForDraft && idx > minIdx && idx < maxIdx;
-                const isAdjacentAvailable =
-                  !isLockedByOther &&
-                  !isSelectedForDraft &&
-                  (selectedSet.size === 0 || idx === minIdx - 1 || idx === maxIdx + 1);
-                const isClickable =
-                  !isLockedByOther &&
-                  (isSelectedForDraft || isAdjacentAvailable);
-
+            <div className="flex flex-col gap-3">
+              {filteredOverlays.map((ov, idx) => {
+                const matched = words.filter((w) => ov.wordIds.includes(w.id));
+                const timeLabel =
+                  matched.length > 0
+                    ? `${Math.min(...matched.map((m) => m.start)).toFixed(1)}s–${Math.max(
+                        ...matched.map((m) => m.end)
+                      ).toFixed(1)}s`
+                    : 'No words';
+                const isVideo = ov.mediaType === 'video';
+                const spanStart =
+                  matched.length > 0 ? Math.min(...matched.map((m) => Number(m.start) || 0)) : 0;
+                const spanEnd =
+                  matched.length > 0 ? Math.max(...matched.map((m) => Number(m.end) || 0)) : 0;
+                const targetDur = Math.max(0.12, spanEnd - spanStart);
+                const clipDur = ov.duration || 0;
+                const videoModeBadge =
+                  isVideo && matched.length > 0 && clipDur > 0
+                    ? targetDur < clipDur - 0.01
+                      ? ` • ${(clipDur / targetDur).toFixed(2)}x`
+                      : ' • 1x Loop'
+                    : '';
+                const animOpt = OVERLAY_ANIMATION_OPTIONS.find(
+                  (a) => a.id === (ov.animation || 'none')
+                );
+                const animBadge =
+                  animOpt && animOpt.id !== 'none' ? ` • ${animOpt.shortLabel}` : '';
+                const placementLabel =
+                  ov.size === 'fullscreen'
+                    ? 'Full Screen'
+                    : isVideo
+                    ? ov.position === 'top'
+                      ? 'Top'
+                      : 'Bottom'
+                    : `${ov.size} • ${ov.position}`;
+                const thumbSrc =
+                  overlayThumbMap[ov.id] ||
+                  (ov.previewThumbUrl && ov.previewThumbUrl.length <= 9200 ? ov.previewThumbUrl : '');
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={!isClickable}
-                    onClick={() => handleToggleWordForOvDraft(item, idx)}
-                    title={
-                      isLockedByOther && ownerOverlay
-                        ? isBookedByBg
-                          ? `Already booked by ${ownerOverlay.mediaType === 'video' ? 'BG Video' : 'BG Image'}: ${ownerOverlay.name}`
-                          : `Already booked by ${ownerOverlay.mediaType === 'video' ? 'Video Overlay' : 'Image Overlay'}: ${ownerOverlay.name}`
-                        : undefined
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors text-left ${
-                      isLockedByOther
-                        ? 'bg-slate-950/50 border-slate-800/60 text-slate-600 opacity-35 cursor-not-allowed select-none'
-                        : isSelectedForDraft
-                        ? 'bg-[#00f5d4]/15 border-[#00f5d4] text-white cursor-pointer'
-                        : isAdjacentAvailable
-                        ? 'bg-slate-800 hover:bg-slate-750 border-slate-600 hover:border-[#00f5d4]/70 cursor-pointer'
-                        : 'bg-slate-900/30 border-slate-800/50 opacity-35 cursor-not-allowed'
-                    }`}
+                  <div
+                    key={ov.id}
+                    className="w-full shrink-0 min-h-[68px] flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 rounded-xl bg-slate-950 border border-slate-800 min-w-0"
                   >
-                    {isLockedByOther && ownerOverlay ? (
-                      <span
-                        className="w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0"
-                        style={{
-                          borderColor: ownerOverlay.color,
-                          backgroundColor: `${ownerOverlay.color}22`,
-                        }}
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div
+                        className="relative w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
+                        style={{ borderColor: ov.color }}
                       >
-                        <Lock className="w-2.5 h-2.5" style={{ color: ownerOverlay.color }} />
-                      </span>
-                    ) : (
-                      <span
-                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 transition-colors ${
-                          isSelectedForDraft
-                            ? 'bg-[#00f5d4] border-[#00f5d4] text-slate-950'
-                            : isAdjacentAvailable
-                            ? 'bg-slate-950 border-slate-500'
-                            : 'bg-slate-950/60 border-slate-800'
-                        }`}
-                      >
-                        {isSelectedForDraft && (
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt={ov.name}
+                            width={40}
+                            height={40}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : isVideo ? (
+                          <Video className="w-4 h-4 text-[#ff79ba]" />
+                        ) : (
+                          <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
                         )}
-                      </span>
-                    )}
-
-                    <span
-                      className={`font-hind ${
-                        isSelectedForDraft
-                          ? 'text-[#00f5d4] font-semibold'
-                          : isLockedByOther
-                          ? 'text-slate-500 line-through decoration-slate-600/70'
-                          : 'text-slate-100'
-                      }`}
-                    >
-                      {item.word}
-                    </span>
-
-                    <span className="text-[9px] font-mono text-slate-500">
-                      {item.start}s
-                    </span>
-
-                    {isLockedByOther && isBookedByBg && (
-                      <span
-                        className="px-1 py-0.5 rounded text-[8px] font-bold bg-slate-800 text-slate-400 border border-slate-700 font-mono"
-                        title="Already booked by Green Screen BG Image/Video"
+                        {isVideo && (
+                          <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[7px] font-bold text-center text-[#ff79ba] py-0.5 leading-none">
+                            VID
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 flex flex-col gap-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: ov.color }}
+                          />
+                          <span className="text-xs font-semibold text-white truncate">
+                            {isVideo ? `Video #${idx + 1}` : `Image #${idx + 1}`}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            ({formatBytesCompact(ov.sizeBytes)})
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                          {placementLabel}{animBadge} • {ov.wordIds.length}w ({timeLabel}){videoModeBadge}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ml-auto">
+                      {isVideo && (
+                        <label
+                          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium select-none cursor-pointer transition-colors ${
+                            ov.removeGreenScreen
+                              ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                          title="Remove green screen from this video if present"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(ov.removeGreenScreen)}
+                            onChange={() => handleToggleOverlayGreenScreen(ov.id)}
+                            className="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer"
+                          />
+                          <span className="whitespace-nowrap">Green Screen</span>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleReplaceOverlayClick(ov)}
+                        disabled={Boolean(replacingOvId || isCompressingOverlay || isUploadingVideoOverlay)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 border border-slate-800 hover:border-amber-400/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                        title={isVideo ? 'Replace this overlay video' : 'Replace this overlay image'}
                       >
-                        BG
-                      </span>
+                        {replacingOvId === ov.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RotateCw className="w-3 h-3" />
+                        )}
+                        <span>{replacingOvId === ov.id ? 'Replacing...' : 'Replace'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEditOverlay(ov)}
+                        disabled={Boolean(draftOverlay)}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOverlay(ov.id)}
+                        className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 cursor-pointer"
+                        title="Delete overlay and unlock its words"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {isVideo && ov.removeGreenScreen && (
+                      <div className="w-full pt-2 mt-0.5 border-t border-slate-800/80 flex flex-col gap-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>Green Screen Sensitivity</span>
+                          <span className="font-mono text-emerald-300 tabular-nums">
+                            {Math.round((ov.greenScreenSensitivity ?? 0.08) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.02}
+                          max={0.42}
+                          step={0.01}
+                          value={ov.greenScreenSensitivity ?? 0.08}
+                          onChange={(e) =>
+                            handleOverlayGreenScreenSensitivityChange(ov.id, Number(e.target.value))
+                          }
+                          className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                        />
+                      </div>
                     )}
-
-                    {isBoundarySelected && (
-                      <span className="text-[9px] font-mono text-[#00f5d4] opacity-80">
-                        edge
-                      </span>
-                    )}
-                    {isInnerSelected && (
-                      <span className="text-[9px] font-mono text-slate-400">
-                        in
-                      </span>
-                    )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+    );
+  };
 
-      {/* Saved Overlays Strip */}
-      {showAdvancedFeatures && overlays.length > 0 && (
-        <div className="pt-8 border-t border-slate-800 flex flex-col gap-4 pb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
-            <span className="font-semibold uppercase tracking-wider text-slate-300">
-              Added Overlays ({allImageOverlayCount} Images • {allVideoOverlayCount} Videos)
-            </span>
-            <span className="font-mono text-[#00f5d4]">
-              Subtitles always stay on top layer
-            </span>
+  const renderAdvancedFeaturesTabContent = () => (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-semibold text-indigo-300 flex items-center gap-1.5">
+          <span>Advanced Video Features</span>
+        </span>
+        <span className="text-[9.5px] font-mono text-slate-400">Optional Add-ons</span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 pt-0.5">
+        <label
+          onClick={(e) => {
+            if (!canUse3Months) {
+              e.preventDefault();
+              onOpenAccessPass?.();
+            }
+          }}
+          className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!canUse3Months ? (
+              <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
+            ) : (
+              <input
+                type="checkbox"
+                checked={Boolean(currentStyle.useSoundEffects)}
+                onChange={(e) => {
+                  if (!canUse3Months) {
+                    onOpenAccessPass?.();
+                    return;
+                  }
+                  onStyleChange({
+                    ...currentStyle,
+                    useSoundEffects: e.target.checked,
+                  });
+                }}
+                className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+              />
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                Use Sound Effects (SFX)
+              </span>
+              <span className="text-[9px] text-slate-400 leading-tight truncate">
+                Whoosh &amp; pop sync audio
+              </span>
+            </div>
           </div>
-          <div className="flex flex-col gap-3">
-            {overlays.map((ov, idx) => {
-              const matched = words.filter((w) => ov.wordIds.includes(w.id));
-              const timeLabel =
-                matched.length > 0
-                  ? `${Math.min(...matched.map((m) => m.start)).toFixed(1)}s–${Math.max(
-                      ...matched.map((m) => m.end)
-                    ).toFixed(1)}s`
-                  : 'No words';
-              const isVideo = ov.mediaType === 'video';
-              const spanStart = matched.length > 0 ? Math.min(...matched.map((m) => Number(m.start) || 0)) : 0;
-              const spanEnd = matched.length > 0 ? Math.max(...matched.map((m) => Number(m.end) || 0)) : 0;
-              const targetDur = Math.max(0.12, spanEnd - spanStart);
-              const clipDur = ov.duration || 0;
-              const videoModeBadge =
-                isVideo && matched.length > 0 && clipDur > 0
-                  ? targetDur < clipDur - 0.01
-                    ? ` • ${(clipDur / targetDur).toFixed(2)}x`
-                    : ' • 1x Loop'
-                  : '';
-              const animOpt = OVERLAY_ANIMATION_OPTIONS.find(
-                (a) => a.id === (ov.animation || 'none')
-              );
-              const animBadge =
-                animOpt && animOpt.id !== 'none' ? ` • ${animOpt.shortLabel}` : '';
-              const placementLabel =
-                ov.size === 'fullscreen'
-                  ? 'Full Screen'
-                  : isVideo
-                  ? ov.position === 'top'
-                    ? 'Top'
-                    : 'Bottom'
-                  : `${ov.size} • ${ov.position}`;
-              const thumbSrc =
-                overlayThumbMap[ov.id] ||
-                (ov.previewThumbUrl && ov.previewThumbUrl.length <= 9200 ? ov.previewThumbUrl : '');
-              return (
-                <div
-                  key={ov.id}
-                  className="w-full shrink-0 min-h-[68px] flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 rounded-xl bg-slate-950 border border-slate-800 min-w-0"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div
-                      className="relative w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-950 flex items-center justify-center"
-                      style={{ borderColor: ov.color }}
-                    >
-                      {thumbSrc ? (
-                        <img
-                          src={thumbSrc}
-                          alt={ov.name}
-                          width={40}
-                          height={40}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : isVideo ? (
-                        <Video className="w-4 h-4 text-[#ff79ba]" />
-                      ) : (
-                        <ImagePlus className="w-4 h-4 text-[#00f5d4]" />
-                      )}
-                      {isVideo && (
-                        <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[7px] font-bold text-center text-[#ff79ba] py-0.5 leading-none">
-                          VID
-                        </span>
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1 flex flex-col gap-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: ov.color }}
-                        />
-                        <span className="text-xs font-semibold text-white truncate">
-                          {isVideo ? `Video #${idx + 1}` : `Image #${idx + 1}`}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                          ({formatBytesCompact(ov.sizeBytes)})
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono truncate">
-                        {placementLabel}{animBadge} • {ov.wordIds.length}w ({timeLabel}){videoModeBadge}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ml-auto">
-                    {isVideo && (
-                      <label
-                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium select-none cursor-pointer transition-colors ${
-                          ov.removeGreenScreen
-                            ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
-                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                        }`}
-                        title="Remove green screen from this video if present"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(ov.removeGreenScreen)}
-                          onChange={() => handleToggleOverlayGreenScreen(ov.id)}
-                          className="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer"
-                        />
-                        <span className="whitespace-nowrap">Green Screen</span>
-                      </label>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleReplaceOverlayClick(ov)}
-                      disabled={Boolean(replacingOvId || isCompressingOverlay || isUploadingVideoOverlay)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 border border-slate-800 hover:border-amber-400/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
-                      title={isVideo ? 'Replace this overlay video' : 'Replace this overlay image'}
-                    >
-                      {replacingOvId === ov.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <RotateCw className="w-3 h-3" />
-                      )}
-                      <span>{replacingOvId === ov.id ? 'Replacing...' : 'Replace'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleEditOverlay(ov)}
-                      disabled={Boolean(draftOverlay)}
-                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[#00f5d4] hover:bg-[#00f5d4]/10 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer disabled:text-slate-600 disabled:border-slate-900 disabled:hover:bg-transparent disabled:cursor-not-allowed"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteOverlay(ov.id)}
-                      className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 cursor-pointer"
-                      title="Delete overlay and unlock its words"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  {isVideo && ov.removeGreenScreen && (
-                    <div className="w-full pt-2 mt-0.5 border-t border-slate-800/80 flex flex-col gap-1">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Green Screen Sensitivity</span>
-                        <span className="font-mono text-emerald-300 tabular-nums">
-                          {Math.round((ov.greenScreenSensitivity ?? 0.08) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0.02}
-                        max={0.42}
-                        step={0.01}
-                        value={ov.greenScreenSensitivity ?? 0.08}
-                        onChange={(e) =>
-                          handleOverlayGreenScreenSensitivityChange(ov.id, Number(e.target.value))
-                        }
-                        className="w-full h-1.5 accent-emerald-400 cursor-pointer"
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          {!canUse3Months ? (
+            <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
+              3M+
+            </span>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[9px] font-bold border border-amber-500/30 shrink-0">
+              +2 Cr
+            </span>
+          )}
+        </label>
+
+        <label
+          onClick={(e) => {
+            if (!canUse1Month) {
+              e.preventDefault();
+              onOpenAccessPass?.();
+            }
+          }}
+          className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!canUse1Month ? (
+              <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            ) : (
+              <input
+                type="checkbox"
+                checked={Boolean(currentStyle.noCaptions)}
+                onChange={(e) => {
+                  if (!canUse1Month) {
+                    onOpenAccessPass?.();
+                    return;
+                  }
+                  onStyleChange({
+                    ...currentStyle,
+                    noCaptions: e.target.checked,
+                  });
+                }}
+                className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+              />
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                No Need Caption
+              </span>
+              <span className="text-[9px] text-slate-400 leading-tight truncate">
+                Overlays &amp; SFX only
+              </span>
+            </div>
           </div>
-        </div>
-      )}
+          {!canUse1Month ? (
+            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
+              1M+
+            </span>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[9px] font-semibold border border-slate-700 shrink-0">
+              NO TXT
+            </span>
+          )}
+        </label>
+
+        <label
+          onClick={(e) => {
+            if (!canUse6MonthsVip) {
+              e.preventDefault();
+              onOpenAccessPass?.();
+            }
+          }}
+          className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!canUse6MonthsVip ? (
+              <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
+            ) : (
+              <input
+                type="checkbox"
+                checked={Boolean(currentStyle.autoDynamicZoom)}
+                onChange={(e) => {
+                  if (!canUse6MonthsVip) {
+                    onOpenAccessPass?.();
+                    return;
+                  }
+                  onStyleChange({
+                    ...currentStyle,
+                    autoDynamicZoom: e.target.checked,
+                  });
+                }}
+                className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+              />
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                Auto Dynamic Zoom (AI)
+              </span>
+              <span className="text-[9px] text-slate-400 leading-tight truncate">
+                AI picks hooks &amp; key moments
+              </span>
+            </div>
+          </div>
+          {!canUse6MonthsVip ? (
+            <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
+              VIP
+            </span>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+              INCL
+            </span>
+          )}
+        </label>
+
+        <label
+          onClick={(e) => {
+            if (!canUse1Month) {
+              e.preventDefault();
+              onOpenAccessPass?.();
+            }
+          }}
+          className={`flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isMixingEnglish ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!canUse1Month ? (
+              <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            ) : isMixingEnglish ? (
+              <Loader2 className="w-3.5 h-3.5 text-[#00f5d4] animate-spin shrink-0" />
+            ) : (
+              <input
+                type="checkbox"
+                disabled={isMixingEnglish}
+                checked={Boolean(currentStyle.autoMixEnglish)}
+                onChange={(e) => {
+                  if (!canUse1Month) {
+                    onOpenAccessPass?.();
+                    return;
+                  }
+                  if (onToggleMixEnglish) {
+                    onToggleMixEnglish(e.target.checked);
+                  } else {
+                    onStyleChange({
+                      ...currentStyle,
+                      autoMixEnglish: e.target.checked,
+                    });
+                  }
+                }}
+                className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+              />
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                Mix English Words
+              </span>
+              <span className="text-[9px] text-slate-400 leading-tight truncate">
+                {isMixingEnglish
+                  ? 'Converting English words...'
+                  : 'Bilingual EN + BN fonts'}
+              </span>
+            </div>
+          </div>
+          {!canUse1Month ? (
+            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
+              1M+
+            </span>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+              INCL
+            </span>
+          )}
+        </label>
+
+        <label
+          onClick={(e) => {
+            if (!canUse3Months) {
+              e.preventDefault();
+              onOpenAccessPass?.();
+            }
+          }}
+          className={`flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isAnalyzingEmoji ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!canUse3Months ? (
+              <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
+            ) : isAnalyzingEmoji ? (
+              <Loader2 className="w-3.5 h-3.5 text-[#00f5d4] animate-spin shrink-0" />
+            ) : (
+              <input
+                type="checkbox"
+                disabled={isAnalyzingEmoji}
+                checked={Boolean(currentStyle.autoEmojiPop)}
+                onChange={(e) => {
+                  if (!canUse3Months) {
+                    onOpenAccessPass?.();
+                    return;
+                  }
+                  if (onToggleEmojiPop) {
+                    onToggleEmojiPop(e.target.checked);
+                  } else {
+                    onStyleChange({
+                      ...currentStyle,
+                      autoEmojiPop: e.target.checked,
+                    });
+                  }
+                }}
+                className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+              />
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                Auto Emoji Pop (AI)
+              </span>
+              <span className="text-[9px] text-slate-400 leading-tight truncate">
+                {isAnalyzingEmoji
+                  ? 'Picking reaction emojis...'
+                  : 'AI pops reaction emojis'}
+              </span>
+            </div>
+          </div>
+          {!canUse3Months ? (
+            <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
+              3M+
+            </span>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+              INCL
+            </span>
+          )}
+        </label>
+
+        <label
+          onClick={(e) => {
+            if (!canUse1Month) {
+              e.preventDefault();
+              onOpenAccessPass?.();
+            }
+          }}
+          className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!canUse1Month ? (
+              <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            ) : (
+              <input
+                type="checkbox"
+                checked={Boolean(currentStyle.highlighterMarker)}
+                onChange={(e) => {
+                  if (!canUse1Month) {
+                    onOpenAccessPass?.();
+                    return;
+                  }
+                  onStyleChange({
+                    ...currentStyle,
+                    highlighterMarker: e.target.checked,
+                  });
+                }}
+                className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
+              />
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                Highlighter Marker
+              </span>
+              <span className="text-[9px] text-slate-400 leading-tight truncate">
+                Brush wipe on active word
+              </span>
+            </div>
+          </div>
+          {!canUse1Month ? (
+            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
+              1M+
+            </span>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
+              INCL
+            </span>
+          )}
+        </label>
+      </div>
     </div>
   );
 
-  const [activeStepTab, setActiveStepTab] = useState<'quick' | 'customize' | 'pro'>('quick');
-
-  return (
-    <div className="w-full max-w-4xl mx-auto py-6 px-4 pb-28">
-      {/* Hidden gallery image & video inputs for Foreground Overlays */}
-      <input
-        ref={overlayFileInputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleOverlayFileSelected}
-        className="hidden"
-      />
-      <input
-        ref={overlayVideoFileInputRef}
-        type="file"
-        accept="video/*"
-        onChange={handleVideoOverlayFileSelected}
-        className="hidden"
-      />
-
-      {/* Tiny top-left Back button to return to words editing */}
-      <div className="flex items-center justify-between mb-4">
-        <button
-          type="button"
-          onClick={onBackToEdit}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-[#00f5d4]/40 text-xs font-medium text-slate-400 hover:text-[#00f5d4] transition-colors cursor-pointer"
-          title="Back to Edit Words"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back to Edit Words</span>
-        </button>
-
-      </div>
-
-
-
-      {/* Dedicated Green Screen Mode Toggle */}
-      <label
-        className={`mb-6 flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-colors cursor-pointer select-none ${
-          isGreenScreenMode || (isMotionExplainerMode && currentStyle.useGreenScreen)
-            ? 'border-emerald-500/70 bg-emerald-500/10'
-            : 'border-slate-800 bg-slate-900/80 hover:border-slate-700'
-        }`}
-      >
-        <div className="flex items-center gap-3">
-          <input
-            type="checkbox"
-            checked={
-              isGreenScreenMode ||
-              Boolean(isMotionExplainerMode && currentStyle.useGreenScreen)
-            }
-            onChange={(e) => {
-              const checked = e.target.checked;
-              if (isMotionExplainerMode) {
-                onStyleChange({
-                  ...currentStyle,
-                  useGreenScreen: checked,
-                  motionExplainerDirector: {
-                    ...explainerDirector,
-                    videoPipeline: checked ? 'green_screen' : 'normal',
-                  },
-                  greenScreenBgType: currentStyle.greenScreenBgType || 'gradient',
-                  greenScreenBgColor: currentStyle.greenScreenBgColor || '#0f172a',
-                  greenScreenBgColor2: currentStyle.greenScreenBgColor2 || '#1e1b4b',
-                  greenScreenKeyColor: currentStyle.greenScreenKeyColor || 'auto',
-                  greenScreenSimilarity: currentStyle.greenScreenSimilarity ?? 0.08,
-                  greenScreenBlend: currentStyle.greenScreenBlend ?? 0.08,
-                  greenScreenScale: currentStyle.greenScreenScale ?? 1.0,
-                  greenScreenOffsetX: currentStyle.greenScreenOffsetX ?? 0,
-                  greenScreenOffsetY: currentStyle.greenScreenOffsetY ?? 0,
-                });
-                return;
-              }
-              if (checked) {
-                onStyleChange({
-                  ...currentStyle,
-                  useGreenScreen: true,
-                  noCaptions: false,
-                  animationMode: 'green_screen',
-                  fontFamily: currentStyle.fontFamily || 'Anek Bangla',
-                  fontSize: Math.max(80, currentStyle.fontSize >= 80 ? currentStyle.fontSize : 88),
-                  baseColor: currentStyle.baseColor || '#ffffff',
-                  activeColor: currentStyle.activeColor || '#ffe600',
-                  outlineColor: currentStyle.outlineColor || '#05070d',
-                  outlineWidth: Math.max(4, currentStyle.outlineWidth ?? 6),
-                  glowColor: currentStyle.glowColor || '#00f5d4',
-                  glowSize: Math.max(12, currentStyle.glowSize ?? 18),
-                  greenScreenBgType: currentStyle.greenScreenBgType || 'gradient',
-                  greenScreenBgColor: currentStyle.greenScreenBgColor || '#0f172a',
-                  greenScreenBgColor2: currentStyle.greenScreenBgColor2 || '#1e1b4b',
-                  greenScreenKeyColor: currentStyle.greenScreenKeyColor || 'auto',
-                  greenScreenSimilarity: currentStyle.greenScreenSimilarity ?? 0.08,
-                  greenScreenBlend: currentStyle.greenScreenBlend ?? 0.08,
-                  greenScreenYPercent: currentStyle.greenScreenYPercent ?? 36,
-                  greenScreenTextXPercent: currentStyle.greenScreenTextXPercent ?? 50,
-                  greenScreenScale: currentStyle.greenScreenScale ?? 1.0,
-                  greenScreenOffsetX: currentStyle.greenScreenOffsetX ?? 0,
-                  greenScreenOffsetY: currentStyle.greenScreenOffsetY ?? 0,
-                });
-              } else {
-                onStyleChange({
-                  ...currentStyle,
-                  useGreenScreen: false,
-                  animationMode: 'standard',
-                  fontSize: currentStyle.fontSize >= 80 ? 42 : currentStyle.fontSize,
-                });
-              }
-            }}
-            className="w-4 h-4 accent-emerald-400 rounded cursor-pointer shrink-0"
-          />
-          <div>
-            <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-              <span>
-                {currentStyle.isAudioSource
-                  ? 'Use Studio Background'
-                  : 'Use Green Screen Video'}
-              </span>
-            </span>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              {currentStyle.isAudioSource
-                ? 'Applies Studio Gradient, Solid Color, Custom Image, or Background Clips behind your audio captions and graphics'
-                : isMotionExplainerMode
-                ? 'Chroma-keys green backdrop at $0 cost and composites your AI Motion Explainer canvas behind or in front of you'
-                : 'Chroma-keys green backdrop at $0 cost, swaps custom background, and renders 80px+ 3D animated-lighting text behind you'}
-            </p>
+  const renderAnimationModeTabContent = () => {
+    if (currentStyle.noCaptions) {
+      return (
+        <div className="p-3 rounded-xl border border-slate-800 bg-slate-950/70 space-y-1.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+            <Lock className="w-3.5 h-3.5 text-[#00f5d4] shrink-0" />
+            <span>Captions Disabled (No Need Caption)</span>
           </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Uncheck &ldquo;No Need Caption&rdquo; in Advanced Video Features to select an Animation Mode.
+          </p>
         </div>
-        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-semibold border border-emerald-500/30 shrink-0">
-          {currentStyle.isAudioSource
-            ? 'Studio BG · $0'
-            : isMotionExplainerMode
-            ? 'BG Key · $0'
-            : '2–3 Words · 3D'}
-        </span>
-      </label>
+      );
+    }
 
-      {/* Advanced Features: 3-Column Compact Grid */}
-      <div className="mb-5 p-3 rounded-xl border border-indigo-500/40 bg-slate-900/90 shadow-md space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold text-indigo-300 flex items-center gap-1.5">
-            <span>Advanced Video Features</span>
-          </span>
-          <span className="text-[9.5px] font-mono text-slate-400">Optional Add-ons</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
-          <label
-            onClick={(e) => {
-              if (!canUse3Months) {
-                e.preventDefault();
-                onOpenAccessPass?.();
-              }
-            }}
-            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              {!canUse3Months ? (
-                <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
-              ) : (
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentStyle.useSoundEffects)}
-                  onChange={(e) => {
-                    if (!canUse3Months) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    onStyleChange({
-                      ...currentStyle,
-                      useSoundEffects: e.target.checked,
-                    });
-                  }}
-                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
-                />
-              )}
-              <div className="flex flex-col min-w-0">
-                <span className="text-[11px] font-semibold text-white leading-tight truncate">
-                  Use Sound Effects (SFX)
-                </span>
-                <span className="text-[9px] text-slate-400 leading-tight truncate">
-                  Whoosh &amp; pop sync audio
-                </span>
-              </div>
-            </div>
-            {!canUse3Months ? (
-              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
-                3M+
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[9px] font-bold border border-amber-500/30 shrink-0">
-                +2 Cr
-              </span>
-            )}
-          </label>
-
-          <label
-            onClick={(e) => {
-              if (!canUse1Month) {
-                e.preventDefault();
-                onOpenAccessPass?.();
-              }
-            }}
-            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 cursor-pointer select-none transition-all"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              {!canUse1Month ? (
-                <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              ) : (
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentStyle.noCaptions)}
-                  onChange={(e) => {
-                    if (!canUse1Month) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    onStyleChange({
-                      ...currentStyle,
-                      noCaptions: e.target.checked,
-                    });
-                  }}
-                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
-                />
-              )}
-              <div className="flex flex-col min-w-0">
-                <span className="text-[11px] font-semibold text-white leading-tight truncate">
-                  No Need Caption
-                </span>
-                <span className="text-[9px] text-slate-400 leading-tight truncate">
-                  Overlays &amp; SFX only
-                </span>
-              </div>
-            </div>
-            {!canUse1Month ? (
-              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
-                1M+
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[9px] font-semibold border border-slate-700 shrink-0">
-                NO TXT
-              </span>
-            )}
-          </label>
-
-          <label
-            onClick={(e) => {
-              if (!canUse6MonthsVip) {
-                e.preventDefault();
-                onOpenAccessPass?.();
-              }
-            }}
-            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              {!canUse6MonthsVip ? (
-                <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
-              ) : (
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentStyle.autoDynamicZoom)}
-                  onChange={(e) => {
-                    if (!canUse6MonthsVip) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    onStyleChange({
-                      ...currentStyle,
-                      autoDynamicZoom: e.target.checked,
-                    });
-                  }}
-                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
-                />
-              )}
-              <div className="flex flex-col min-w-0">
-                <span className="text-[11px] font-semibold text-white leading-tight truncate">
-                  Auto Dynamic Zoom (AI)
-                </span>
-                <span className="text-[9px] text-slate-400 leading-tight truncate">
-                  AI picks hooks &amp; key moments
-                </span>
-              </div>
-            </div>
-            {!canUse6MonthsVip ? (
-              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
-                VIP
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
-                INCL
-              </span>
-            )}
-          </label>
-
-          <label
-            onClick={(e) => {
-              if (!canUse1Month) {
-                e.preventDefault();
-                onOpenAccessPass?.();
-              }
-            }}
-            className={`flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isMixingEnglish ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              {!canUse1Month ? (
-                <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              ) : isMixingEnglish ? (
-                <Loader2 className="w-3.5 h-3.5 text-[#00f5d4] animate-spin shrink-0" />
-              ) : (
-                <input
-                  type="checkbox"
-                  disabled={isMixingEnglish}
-                  checked={Boolean(currentStyle.autoMixEnglish)}
-                  onChange={(e) => {
-                    if (!canUse1Month) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    if (onToggleMixEnglish) {
-                      onToggleMixEnglish(e.target.checked);
-                    } else {
-                      onStyleChange({
-                        ...currentStyle,
-                        autoMixEnglish: e.target.checked,
-                      });
-                    }
-                  }}
-                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
-                />
-              )}
-              <div className="flex flex-col min-w-0">
-                <span className="text-[11px] font-semibold text-white leading-tight truncate">
-                  Mix English Words
-                </span>
-                <span className="text-[9px] text-slate-400 leading-tight truncate">
-                  {isMixingEnglish
-                    ? 'Converting English words...'
-                    : 'Bilingual EN + BN fonts'}
-                </span>
-              </div>
-            </div>
-            {!canUse1Month ? (
-              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
-                1M+
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
-                INCL
-              </span>
-            )}
-          </label>
-
-          <label
-            onClick={(e) => {
-              if (!canUse3Months) {
-                e.preventDefault();
-                onOpenAccessPass?.();
-              }
-            }}
-            className={`flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 select-none transition-all ${isAnalyzingEmoji ? 'opacity-80 cursor-wait' : 'cursor-pointer'}`}
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              {!canUse3Months ? (
-                <Lock className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
-              ) : isAnalyzingEmoji ? (
-                <Loader2 className="w-3.5 h-3.5 text-[#00f5d4] animate-spin shrink-0" />
-              ) : (
-                <input
-                  type="checkbox"
-                  disabled={isAnalyzingEmoji}
-                  checked={Boolean(currentStyle.autoEmojiPop)}
-                  onChange={(e) => {
-                    if (!canUse3Months) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    if (onToggleEmojiPop) {
-                      onToggleEmojiPop(e.target.checked);
-                    } else {
-                      onStyleChange({
-                        ...currentStyle,
-                        autoEmojiPop: e.target.checked,
-                      });
-                    }
-                  }}
-                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
-                />
-              )}
-              <div className="flex flex-col min-w-0">
-                <span className="text-[11px] font-semibold text-white leading-tight truncate">
-                  Auto Emoji Pop (AI)
-                </span>
-                <span className="text-[9px] text-slate-400 leading-tight truncate">
-                  {isAnalyzingEmoji
-                    ? 'Picking reaction emojis...'
-                    : 'AI pops reaction emojis'}
-                </span>
-              </div>
-            </div>
-            {!canUse3Months ? (
-              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 font-mono text-[9px] font-bold border border-fuchsia-500/35 shrink-0">
-                3M+
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
-                INCL
-              </span>
-            )}
-          </label>
-
-          <label
-            onClick={(e) => {
-              if (!canUse1Month) {
-                e.preventDefault();
-                onOpenAccessPass?.();
-              }
-            }}
-            className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-[#00f5d4]/40 cursor-pointer select-none transition-all"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              {!canUse1Month ? (
-                <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              ) : (
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentStyle.highlighterMarker)}
-                  onChange={(e) => {
-                    if (!canUse1Month) {
-                      onOpenAccessPass?.();
-                      return;
-                    }
-                    onStyleChange({
-                      ...currentStyle,
-                      highlighterMarker: e.target.checked,
-                    });
-                  }}
-                  className="w-3.5 h-3.5 accent-[#00f5d4] rounded cursor-pointer shrink-0"
-                />
-              )}
-              <div className="flex flex-col min-w-0">
-                <span className="text-[11px] font-semibold text-white leading-tight truncate">
-                  Highlighter Marker
-                </span>
-                <span className="text-[9px] text-slate-400 leading-tight truncate">
-                  Brush wipe on active word
-                </span>
-              </div>
-            </div>
-            {!canUse1Month ? (
-              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[9px] font-bold border border-cyan-500/35 shrink-0">
-                1M+
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold border border-emerald-500/30 shrink-0">
-                INCL
-              </span>
-            )}
-          </label>
-        </div>
-      </div>
-
-      {/* Subtitle Animation Mode Selector (Compact Horizontal Tab Bar) */}
-      {!currentStyle.noCaptions && (
-      <div className="mb-6 p-3 rounded-xl border border-[#00f5d4]/40 bg-slate-900/90 shadow-md space-y-2">
-        <div className="flex items-center justify-between gap-2 px-1">
+    return (
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 px-0.5">
           <label className="text-xs font-semibold text-white tracking-wide flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-[#00f5d4]" />
             <span>Animation Mode</span>
           </label>
         </div>
 
-        <div className={`grid gap-2 ${isVertical916 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}`}>
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() =>
@@ -4008,13 +3991,48 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 animationMode: 'standard',
               })
             }
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate ${
-              !isRingMode && !isTopHeadlineMode && !isParagraphMode && !isNoteMode && !isAiAnimatedMode && !isMotionExplainerMode && !isEcommerceMode && !isPodcastMode && !isGreenScreenMode
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate ${
+              !isRingMode && !isTopHeadlineMode && !isParagraphMode && !isNoteMode && !isAiAnimatedMode && !isMotionExplainerMode && !isEcommerceMode && !isPodcastMode && !isGreenScreenMode && !isText3dMode
                 ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                 : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-700'
             }`}
           >
-            <span className="text-xs">Standard Captions</span>
+            <span className="text-[11.5px] truncate">Standard Captions</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onStyleChange({
+                ...currentStyle,
+                useGreenScreen: false,
+                noCaptions: false,
+                animationMode: 'text_3d',
+                fontFamily: currentStyle.fontFamily || 'Anek Bangla',
+                fontSize: Math.max(80, currentStyle.fontSize >= 80 ? currentStyle.fontSize : 88),
+                baseColor: currentStyle.baseColor || '#ffffff',
+                activeColor: currentStyle.activeColor || '#ffe600',
+                outlineColor: currentStyle.outlineColor || '#05070d',
+                outlineWidth: Math.max(4, currentStyle.outlineWidth ?? 6),
+                glowColor: currentStyle.glowColor || '#00f5d4',
+                glowSize: Math.max(12, currentStyle.glowSize ?? 18),
+                greenScreenYPercent:
+                  currentStyle.animationMode === 'text_3d'
+                    ? currentStyle.greenScreenYPercent ?? 68
+                    : currentStyle.greenScreenYPercent === undefined || currentStyle.greenScreenYPercent === 36
+                    ? 68
+                    : currentStyle.greenScreenYPercent,
+                greenScreenTextXPercent: currentStyle.greenScreenTextXPercent ?? 50,
+              })
+            }
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+              isText3dMode
+                ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
+                : 'border-slate-800 bg-slate-950 text-cyan-300/80 hover:text-cyan-200 hover:border-cyan-500/40'
+            }`}
+          >
+            <Box className="w-3 h-3 shrink-0" />
+            <span className="text-[11.5px] truncate">3D Text</span>
           </button>
 
           <button
@@ -4038,20 +4056,23 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 greenScreenKeyColor: currentStyle.greenScreenKeyColor || 'auto',
                 greenScreenSimilarity: currentStyle.greenScreenSimilarity ?? 0.08,
                 greenScreenBlend: currentStyle.greenScreenBlend ?? 0.08,
-                greenScreenYPercent: currentStyle.greenScreenYPercent ?? 36,
+                greenScreenYPercent:
+                  currentStyle.animationMode === 'text_3d' && currentStyle.greenScreenYPercent === 68
+                    ? 36
+                    : currentStyle.greenScreenYPercent ?? 36,
                 greenScreenTextXPercent: currentStyle.greenScreenTextXPercent ?? 50,
                 greenScreenScale: currentStyle.greenScreenScale ?? 1.0,
                 greenScreenOffsetX: currentStyle.greenScreenOffsetX ?? 0,
                 greenScreenOffsetY: currentStyle.greenScreenOffsetY ?? 0,
               })
             }
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
               isGreenScreenMode
                 ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300 font-semibold'
                 : 'border-slate-800 bg-slate-950 text-emerald-300/80 hover:text-emerald-200 hover:border-emerald-500/40'
             }`}
           >
-            <span className="text-xs truncate">
+            <span className="text-[11.5px] truncate">
               {currentStyle.isAudioSource ? 'Studio BG 3D' : 'Green Screen 3D'}
             </span>
           </button>
@@ -4077,7 +4098,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 glowSize: currentStyle.glowSize ?? 14,
               });
             }}
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
               isTopHeadlineMode
                 ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                 : !canUse1Month
@@ -4086,7 +4107,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             }`}
           >
             {!canUse1Month && <Lock className="w-3 h-3 text-cyan-400 shrink-0" />}
-            <span className="text-xs truncate">Top Headline</span>
+            <span className="text-[11.5px] truncate">Top Headline</span>
             {!canUse1Month && (
               <span className="text-[9px] font-mono text-cyan-300 shrink-0">1M+</span>
             )}
@@ -4104,13 +4125,13 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 paragraphBackdrop: currentStyle.paragraphBackdrop ?? false,
               })
             }
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate ${
               isParagraphMode
                 ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                 : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-700'
             }`}
           >
-            <span className="text-xs">Paragraph Flow</span>
+            <span className="text-[11.5px] truncate">Paragraph Flow</span>
           </button>
 
           <button
@@ -4130,7 +4151,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onGenerateOfferCards?.();
               }
             }}
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
               isEcommerceMode
                 ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                 : !canUse3Months
@@ -4143,7 +4164,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             ) : (
               <Tag className="w-3 h-3 shrink-0" />
             )}
-            <span className="text-xs truncate">Offer Card</span>
+            <span className="text-[11.5px] truncate">Offer Card</span>
             {!canUse3Months && (
               <span className="text-[9px] font-mono text-fuchsia-300 shrink-0">3M+</span>
             )}
@@ -4169,7 +4190,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 onSplitPodcast?.();
               }
             }}
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
               isPodcastMode
                 ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                 : !canUse3Months
@@ -4182,7 +4203,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             ) : (
               <Mic className="w-3 h-3 shrink-0" />
             )}
-            <span className="text-xs truncate">Podcast</span>
+            <span className="text-[11.5px] truncate">Podcast</span>
             {!canUse3Months && (
               <span className="text-[9px] font-mono text-fuchsia-300 shrink-0">3M+</span>
             )}
@@ -4204,7 +4225,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   fontSize: Math.max(currentStyle.fontSize || 56, 56),
                 });
               }}
-              className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+              className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
                 isRingMode
                   ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                   : !canUse3Months
@@ -4213,7 +4234,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               }`}
             >
               {!canUse3Months && <Lock className="w-3 h-3 text-fuchsia-400 shrink-0" />}
-              <span className="text-xs truncate">Rotating Ring</span>
+              <span className="text-[11.5px] truncate">Rotating Ring</span>
               {!canUse3Months && (
                 <span className="text-[9px] font-mono text-fuchsia-300 shrink-0">3M+</span>
               )}
@@ -4237,7 +4258,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   notePaperColor: currentStyle.notePaperColor || 'wooden',
                 });
               }}
-              className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+              className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
                 isNoteMode
                   ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                   : !canUse3Months
@@ -4246,7 +4267,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               }`}
             >
               {!canUse3Months && <Lock className="w-3 h-3 text-fuchsia-400 shrink-0" />}
-              <span className="text-xs truncate">Note Roll</span>
+              <span className="text-[11.5px] truncate">Note Roll</span>
               {!canUse3Months && (
                 <span className="text-[9px] font-mono text-fuchsia-300 shrink-0">3M+</span>
               )}
@@ -4267,7 +4288,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 aiPopMode: currentStyle.aiPopMode || 'auto',
               });
             }}
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+            className={`py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
               isAiAnimatedMode
                 ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-semibold shadow-sm'
                 : !canUse6MonthsVip
@@ -4278,7 +4299,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             {!canUse6MonthsVip && (
               <Lock className="w-3 h-3 text-fuchsia-400 shrink-0" />
             )}
-            <span className="text-xs truncate">AI Animated</span>
+            <span className="text-[11.5px] truncate">AI Animated</span>
             {!canUse6MonthsVip && (
               <span className="text-[9px] font-mono text-fuchsia-300 shrink-0">VIP</span>
             )}
@@ -4317,7 +4338,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 },
               });
             }}
-            className={`py-2 px-2.5 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
+            className={`col-span-2 py-2 px-2 rounded-lg border text-center transition-all cursor-pointer truncate flex items-center justify-center gap-1 ${
               isMotionExplainerMode
                 ? 'border-[#00f5d4] bg-[#00f5d4]/20 text-[#00f5d4] font-semibold glow-cyan-sm'
                 : !canUse6MonthsVip
@@ -4330,7 +4351,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             ) : (
               <LayoutGrid className="w-3 h-3 shrink-0" />
             )}
-            <span className="text-xs truncate">AI Motion Explainer</span>
+            <span className="text-[11.5px] truncate">AI Motion Explainer</span>
             {!canUse6MonthsVip && (
               <span className="text-[9px] font-mono text-fuchsia-300 shrink-0">VIP</span>
             )}
@@ -4412,7 +4433,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         {/* Podcast Dual-Speaker Settings Panel */}
         {isPodcastMode && (
           <div className="pt-2.5 border-t border-slate-800/80 space-y-2.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 gap-2">
               <div className="p-2 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 flex-1 min-w-0">
                   <span
@@ -4553,7 +4574,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
         {isAiAnimatedMode && (
           <div className="pt-2 border-t border-slate-800/80 space-y-2">
             {/* Row 1: Font Size Tier + Use Lighting Effect + Generate */}
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {([
                 { id: 'small' as AiCaptionFormat, label: 'Small' },
                 { id: 'medium' as AiCaptionFormat, label: 'Medium' },
@@ -4572,7 +4593,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         onStyleChange({ ...currentStyle, aiCaptionFormat: fmt.id });
                       }
                     }}
-                    className={`flex-1 min-w-[66px] py-1.5 px-2 rounded-lg border text-xs transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 ${
+                    className={`flex-1 min-w-[60px] py-1.5 px-2 rounded-lg border text-xs transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 ${
                       isSelected
                         ? 'border-amber-400 bg-amber-500/20 text-amber-200 font-semibold'
                         : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-700'
@@ -4635,7 +4656,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             </div>
 
             {/* Row 2: Simultaneous Screen Pops Selector (Single Line / 1 Pop / 2 Pops / 3 Pops / Auto) */}
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1 shrink-0 mr-0.5">
                 <Layers className="w-3 h-3 text-amber-300/80 shrink-0" />
                 <span>Screen Pops:</span>
@@ -4660,7 +4681,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         onStyleChange({ ...currentStyle, aiPopMode: pm.id });
                       }
                     }}
-                    className={`flex-1 min-w-[60px] py-1 px-2 rounded-lg border text-[11px] transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 ${
+                    className={`flex-1 min-w-[56px] py-1 px-2 rounded-lg border text-[11px] transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 ${
                       isSelected
                         ? 'border-amber-400 bg-amber-500/20 text-amber-200 font-semibold'
                         : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-700'
@@ -4674,9 +4695,10 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             </div>
           </div>
         )}
+
         {/* Inline Compact Strip directly beneath Animation Mode when AI Motion Explainer is selected */}
         {isMotionExplainerMode && (
-          <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="pt-2 border-t border-slate-800/80 space-y-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-medium text-slate-400 mr-0.5">Theme:</span>
               {MOTION_EXPLAINER_THEMES.map((t) => {
@@ -4710,7 +4732,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               })}
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <div className="flex items-center gap-2 flex-wrap">
               {renderEngineCheckboxes(true)}
               <button
                 type="button"
@@ -4731,11 +4753,257 @@ export const StyleStep: React.FC<StyleStepProps> = ({
           </div>
         )}
       </div>
-      )}
+    );
+  };
+
+  const renderMediaTabsUnderPreview = () => {
+    const mediaTabs: Array<{
+      id:
+        | 'animation_mode'
+        | 'advanced_features'
+        | 'bg_image'
+        | 'bg_video'
+        | 'overlay_image'
+        | 'overlay_video';
+      label: string;
+      count?: number;
+      activeClass: string;
+    }> = [
+      {
+        id: 'animation_mode',
+        label: 'Animation Mode',
+        activeClass: 'bg-[#00f5d4]/15 text-[#00f5d4] border-[#00f5d4]/50',
+      },
+      {
+        id: 'advanced_features',
+        label: 'Advanced Video Features',
+        activeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/50',
+      },
+      {
+        id: 'bg_image',
+        label: 'BG Image',
+        count: isGreenScreenActive ? bgImageCount : 0,
+        activeClass: 'bg-[#00f5d4]/15 text-[#00f5d4] border-[#00f5d4]/50',
+      },
+      {
+        id: 'bg_video',
+        label: 'BG Video',
+        count: isGreenScreenActive ? bgVideoCount : 0,
+        activeClass: 'bg-[#f72585]/15 text-[#ff6eb4] border-[#f72585]/50',
+      },
+      {
+        id: 'overlay_image',
+        label: 'Overlay Image',
+        count: allImageOverlayCount,
+        activeClass: 'bg-[#00f5d4]/15 text-[#00f5d4] border-[#00f5d4]/50',
+      },
+      {
+        id: 'overlay_video',
+        label: 'Overlay Video',
+        count: allVideoOverlayCount,
+        activeClass: 'bg-[#f72585]/15 text-[#ff6eb4] border-[#f72585]/50',
+      },
+    ];
+
+    return (
+      <div className="w-full mt-4 space-y-3">
+        {/* Horizontal Tab Bar directly below Live Preview */}
+        <div className="w-full flex items-center gap-1 overflow-x-auto p-1 rounded-xl bg-slate-900/95 border border-slate-800">
+          {mediaTabs.map((tab) => {
+            const isActive = activeMediaTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() =>
+                  setActiveMediaTab((prev) => (prev === tab.id ? null : tab.id))
+                }
+                className={`py-2 px-2.5 rounded-lg border text-[10.5px] sm:text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0 whitespace-nowrap ${
+                  isActive
+                    ? tab.activeClass
+                    : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {typeof tab.count === 'number' && tab.count > 0 && (
+                  <span className="text-[9px] font-mono opacity-80 shrink-0">
+                    ({tab.count})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Tab Options, Settings & Filtered List */}
+        {activeMediaTab && (
+          <div className="p-3.5 rounded-2xl border border-slate-800 bg-slate-900/95 shadow-xl">
+            {activeMediaTab === 'animation_mode' && renderAnimationModeTabContent()}
+            {activeMediaTab === 'advanced_features' && renderAdvancedFeaturesTabContent()}
+            {activeMediaTab === 'bg_image' && renderBgClipsTabContent('image')}
+            {activeMediaTab === 'bg_video' && renderBgClipsTabContent('video')}
+            {activeMediaTab === 'overlay_image' && renderOverlayTabContent('image')}
+            {activeMediaTab === 'overlay_video' && renderOverlayTabContent('video')}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const [activeStepTab, setActiveStepTab] = useState<'quick' | 'customize' | 'pro'>('quick');
+
+  return (
+    <div className="w-full max-w-4xl mx-auto py-6 px-4 pb-28">
+      {/* Hidden gallery image & video inputs for BG Clips and Foreground Overlays */}
+      <input
+        ref={bgImageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={handleBgImageFileSelected}
+      />
+      <input
+        ref={bgVideoInputRef}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
+        className="hidden"
+        onChange={handleBgVideoFileSelected}
+      />
+      <input
+        ref={overlayFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleOverlayFileSelected}
+        className="hidden"
+      />
+      <input
+        ref={overlayVideoFileInputRef}
+        type="file"
+        accept="video/*"
+        onChange={handleVideoOverlayFileSelected}
+        className="hidden"
+      />
+
+      {/* Tiny top-left Back button to return to words editing */}
+      <div className="flex items-center justify-between mb-4">
+        <button
+          type="button"
+          onClick={onBackToEdit}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-[#00f5d4]/40 text-xs font-medium text-slate-400 hover:text-[#00f5d4] transition-colors cursor-pointer"
+          title="Back to Edit Words"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Edit Words</span>
+        </button>
+
+      </div>
+
+
+
+      {/* Dedicated Green Screen Mode Toggle */}
+      <label
+        className={`mb-6 flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-colors cursor-pointer select-none ${
+          isGreenScreenMode || (isMotionExplainerMode && currentStyle.useGreenScreen)
+            ? 'border-emerald-500/70 bg-emerald-500/10'
+            : 'border-slate-800 bg-slate-900/80 hover:border-slate-700'
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <input
+            type="checkbox"
+            checked={
+              isGreenScreenMode ||
+              Boolean(isMotionExplainerMode && currentStyle.useGreenScreen)
+            }
+            onChange={(e) => {
+              const checked = e.target.checked;
+              if (isMotionExplainerMode) {
+                onStyleChange({
+                  ...currentStyle,
+                  useGreenScreen: checked,
+                  motionExplainerDirector: {
+                    ...explainerDirector,
+                    videoPipeline: checked ? 'green_screen' : 'normal',
+                  },
+                  greenScreenBgType: currentStyle.greenScreenBgType || 'gradient',
+                  greenScreenBgColor: currentStyle.greenScreenBgColor || '#0f172a',
+                  greenScreenBgColor2: currentStyle.greenScreenBgColor2 || '#1e1b4b',
+                  greenScreenKeyColor: currentStyle.greenScreenKeyColor || 'auto',
+                  greenScreenSimilarity: currentStyle.greenScreenSimilarity ?? 0.08,
+                  greenScreenBlend: currentStyle.greenScreenBlend ?? 0.08,
+                  greenScreenScale: currentStyle.greenScreenScale ?? 1.0,
+                  greenScreenOffsetX: currentStyle.greenScreenOffsetX ?? 0,
+                  greenScreenOffsetY: currentStyle.greenScreenOffsetY ?? 0,
+                });
+                return;
+              }
+              if (checked) {
+                onStyleChange({
+                  ...currentStyle,
+                  useGreenScreen: true,
+                  noCaptions: false,
+                  animationMode: 'green_screen',
+                  fontFamily: currentStyle.fontFamily || 'Anek Bangla',
+                  fontSize: Math.max(80, currentStyle.fontSize >= 80 ? currentStyle.fontSize : 88),
+                  baseColor: currentStyle.baseColor || '#ffffff',
+                  activeColor: currentStyle.activeColor || '#ffe600',
+                  outlineColor: currentStyle.outlineColor || '#05070d',
+                  outlineWidth: Math.max(4, currentStyle.outlineWidth ?? 6),
+                  glowColor: currentStyle.glowColor || '#00f5d4',
+                  glowSize: Math.max(12, currentStyle.glowSize ?? 18),
+                  greenScreenBgType: currentStyle.greenScreenBgType || 'gradient',
+                  greenScreenBgColor: currentStyle.greenScreenBgColor || '#0f172a',
+                  greenScreenBgColor2: currentStyle.greenScreenBgColor2 || '#1e1b4b',
+                  greenScreenKeyColor: currentStyle.greenScreenKeyColor || 'auto',
+                  greenScreenSimilarity: currentStyle.greenScreenSimilarity ?? 0.08,
+                  greenScreenBlend: currentStyle.greenScreenBlend ?? 0.08,
+                  greenScreenYPercent: currentStyle.greenScreenYPercent ?? 36,
+                  greenScreenTextXPercent: currentStyle.greenScreenTextXPercent ?? 50,
+                  greenScreenScale: currentStyle.greenScreenScale ?? 1.0,
+                  greenScreenOffsetX: currentStyle.greenScreenOffsetX ?? 0,
+                  greenScreenOffsetY: currentStyle.greenScreenOffsetY ?? 0,
+                });
+              } else {
+                onStyleChange({
+                  ...currentStyle,
+                  useGreenScreen: false,
+                  animationMode: 'standard',
+                  fontSize: currentStyle.fontSize >= 80 ? 42 : currentStyle.fontSize,
+                });
+              }
+            }}
+            className="w-4 h-4 accent-emerald-400 rounded cursor-pointer shrink-0"
+          />
+          <div>
+            <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+              <span>
+                {currentStyle.isAudioSource
+                  ? 'Use Studio Background'
+                  : 'Use Green Screen Video'}
+              </span>
+            </span>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {currentStyle.isAudioSource
+                ? 'Applies Studio Gradient, Solid Color, Custom Image, or Background Clips behind your audio captions and graphics'
+                : isMotionExplainerMode
+                ? 'Chroma-keys green backdrop at $0 cost and composites your AI Motion Explainer canvas behind or in front of you'
+                : 'Chroma-keys green backdrop at $0 cost, swaps custom background, and renders 80px+ 3D animated-lighting text behind you'}
+            </p>
+          </div>
+        </div>
+        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-semibold border border-emerald-500/30 shrink-0">
+          {currentStyle.isAudioSource
+            ? 'Studio BG · $0'
+            : isMotionExplainerMode
+            ? 'BG Key · $0'
+            : '2–3 Words · 3D'}
+        </span>
+      </label>
+
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Subtitle Template Preview (Dark Mockup Frame - Sticky on desktop) */}
-        <div className="lg:col-span-5 lg:sticky lg:top-4 flex flex-col items-center">
+        <div className="lg:col-span-5 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto flex flex-col items-center">
           <div className="w-full flex items-center justify-between text-xs text-slate-400 mb-2">
             <span className="font-medium text-slate-200 flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-[#00f5d4]" />
@@ -5029,6 +5297,15 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       onStyleChange={onStyleChange}
                       onPausePreview={pausePreview}
                     />
+                ) : isText3dMode ? (
+                  <Text3dPreviewLayer
+                    sampleWords={sampleWords}
+                    activeWordIndex={activeWordIndex}
+                    style={currentStyle}
+                    aspectType={aspectType}
+                    isPlaying={isPlayingPreview}
+                    zIndexClass="z-10"
+                  />
                 ) : isRingMode ? (
                   <TireRingPreview
                     sampleWords={sampleWords}
@@ -5283,6 +5560,9 @@ export const StyleStep: React.FC<StyleStepProps> = ({
               )}
             </button>
           </div>
+
+          {/* Horizontal Media Tabs (BG Image, BG Video, Overlay Image, Overlay Video) directly below Live Preview */}
+          {renderMediaTabsUnderPreview()}
         </div>
 
         {/* RIGHT COLUMN: Controls (Fonts, Colors, Presets, Highlights) */}
@@ -6426,28 +6706,37 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                                     if (!file) return;
                                     const reader = new FileReader();
                                     reader.onload = () => {
+                                      if (typeof reader.result !== 'string') return;
+                                      const rawResult = reader.result;
+                                      const isStandard =
+                                        /^image\/(png|jpeg|jpg|webp)$/i.test(file.type || '') ||
+                                        /\.(png|jpe?g|webp)$/i.test(file.name || '');
+                                      if (isStandard) {
+                                        onStyleChange({
+                                          ...currentStyle,
+                                          greenScreenBgType: 'image',
+                                          greenScreenBgImage: rawResult,
+                                        });
+                                        return;
+                                      }
                                       const img = new Image();
                                       img.onload = () => {
-                                        const maxDim = 1280;
-                                        const sc = Math.min(1, maxDim / Math.max(img.width, img.height));
-                                        const cw = Math.max(16, Math.round(img.width * sc));
-                                        const ch = Math.max(16, Math.round(img.height * sc));
                                         const c = document.createElement('canvas');
-                                        c.width = cw;
-                                        c.height = ch;
+                                        c.width = img.width;
+                                        c.height = img.height;
                                         const ctx = c.getContext('2d');
                                         if (!ctx) return;
-                                        ctx.drawImage(img, 0, 0, cw, ch);
-                                        const dataUrl = c.toDataURL('image/jpeg', 0.88);
+                                        ctx.drawImage(img, 0, 0, img.width, img.height);
+                                        const dataUrl = c.toDataURL('image/png');
+                                        c.width = 1;
+                                        c.height = 1;
                                         onStyleChange({
                                           ...currentStyle,
                                           greenScreenBgType: 'image',
                                           greenScreenBgImage: dataUrl,
                                         });
                                       };
-                                      if (typeof reader.result === 'string') {
-                                        img.src = reader.result;
-                                      }
+                                      img.src = rawResult;
                                     };
                                     reader.readAsDataURL(file);
                                     e.target.value = '';
@@ -6522,8 +6811,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                       )}
                     </div>
 
-                    {/* Timestamp Background Clips: Add Background Videos (max 3s) & Images per word */}
-                    {renderGreenScreenBgClipsPanel()}
+
 
                     {/* Chroma Key Precision */}
                     <div className="pt-3 border-t border-slate-800/80 space-y-3">
@@ -6821,8 +7109,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 )}
               </div>
 
-              {/* Shifted Overlay Option (Outside & below Green Screen BG Image/Video card) */}
-              {renderForegroundOverlaysPanel()}
+
 
               {/* 5. Visual Scenes, Brand Custom PNG Uploads & 96-Icon Swapper */}
               <div className="p-4 rounded-xl border border-slate-800 bg-slate-900/75 space-y-3">
@@ -7594,11 +7881,17 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 )}
               </div>
             </div>
-          ) : isGreenScreenMode ? (
-            /* DEDICATED GREEN SCREEN STUDIO CONTROLS (Completely separate subject) */
+          ) : (isGreenScreenMode || isText3dMode) ? (
+            /* DEDICATED 3D TEXT & GREEN SCREEN STUDIO CONTROLS */
             <div className="space-y-5">
-              {/* 1. Custom Background Studio */}
-              <div className="p-4 rounded-xl border border-emerald-500/35 bg-slate-900/75 space-y-4">
+              {/* 1. Custom Background Studio & 3D Text Position */}
+              <div
+                className={`p-4 rounded-xl border bg-slate-900/75 space-y-4 ${
+                  isGreenScreenMode ? 'border-emerald-500/35' : 'border-[#00f5d4]/30'
+                }`}
+              >
+                {isGreenScreenMode && (
+                  <>
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-1.5">
                     <Palette className="w-3.5 h-3.5 text-emerald-400" />
@@ -7775,28 +8068,36 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                               if (!file) return;
                               const reader = new FileReader();
                               reader.onload = () => {
+                                const rawResult = reader.result;
+                                if (typeof rawResult !== 'string') return;
+                                // Keep PNG, JPEG, WebP at 100% original resolution and pixel data without resizing or lossy re-compression
+                                const isSupportedOriginal = /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(rawResult);
+                                if (isSupportedOriginal) {
+                                  onStyleChange({
+                                    ...currentStyle,
+                                    greenScreenBgType: 'image',
+                                    greenScreenBgImage: rawResult,
+                                  });
+                                  return;
+                                }
                                 const img = new Image();
                                 img.onload = () => {
-                                  const maxDim = 1280;
-                                  const sc = Math.min(1, maxDim / Math.max(img.width, img.height));
-                                  const cw = Math.max(16, Math.round(img.width * sc));
-                                  const ch = Math.max(16, Math.round(img.height * sc));
+                                  const cw = Math.max(16, img.width);
+                                  const ch = Math.max(16, img.height);
                                   const c = document.createElement('canvas');
                                   c.width = cw;
                                   c.height = ch;
                                   const ctx = c.getContext('2d');
                                   if (!ctx) return;
                                   ctx.drawImage(img, 0, 0, cw, ch);
-                                  const dataUrl = c.toDataURL('image/jpeg', 0.88);
+                                  const dataUrl = c.toDataURL('image/png');
                                   onStyleChange({
                                     ...currentStyle,
                                     greenScreenBgType: 'image',
                                     greenScreenBgImage: dataUrl,
                                   });
                                 };
-                                if (typeof reader.result === 'string') {
-                                  img.src = reader.result;
-                                }
+                                img.src = rawResult;
                               };
                               reader.readAsDataURL(file);
                               e.target.value = '';
@@ -7870,12 +8171,12 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   </div>
                 )}
 
-                {/* Timestamp Background Clips: Add Background Videos (max 3s) & Images per word */}
-                {renderGreenScreenBgClipsPanel()}
+                  </>
+                )}
 
                 {/* Chroma Key Precision & Behind-Person Text Y Position */}
-                <div className="pt-3 border-t border-slate-800/80 space-y-3">
-                  {!currentStyle.isAudioSource && (
+                <div className={isGreenScreenMode ? 'pt-3 border-t border-slate-800/80 space-y-3' : 'space-y-3'}>
+                  {isGreenScreenMode && !currentStyle.isAudioSource && (
                   <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-300">Chroma Key Color</span>
@@ -7954,14 +8255,16 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   )}
 
                   {/* 3D Text Position: Left / Right & Up / Down */}
-                  <div className="pt-3 border-t border-slate-800/80 space-y-3">
+                  <div className={isGreenScreenMode ? 'pt-3 border-t border-slate-800/80 space-y-3' : 'space-y-3'}>
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div>
                         <span className="text-xs font-semibold text-slate-200 block">
                           3D Text Position
                         </span>
                         <span className="text-[11px] text-slate-400">
-                          Move the behind-subject 3D text left, right, up, or down
+                          {isGreenScreenMode
+                            ? 'Move the behind-subject 3D text left, right, up, or down'
+                            : 'Move the 3D text left, right, up, or down over your video'}
                         </span>
                       </div>
                       <button
@@ -7970,11 +8273,11 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                           onStyleChange({
                             ...currentStyle,
                             greenScreenTextXPercent: 50,
-                            greenScreenYPercent: 36,
+                            greenScreenYPercent: isText3dMode ? 68 : 36,
                           })
                         }
                         className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[#00f5d4] text-[11px] font-semibold cursor-pointer transition-colors"
-                        title="Reset 3D text position to center"
+                        title="Reset 3D text position to default"
                       >
                         Reset Text Pos
                       </button>
@@ -8059,15 +8362,15 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                         <div className="flex justify-between items-center text-[11px] text-slate-300 mb-1.5">
                           <span className="font-medium">3D Text Up / Down</span>
                           <span className="font-mono text-[#00f5d4] tabular-nums font-semibold">
-                            {currentStyle.greenScreenYPercent ?? 36}%
+                            {currentStyle.greenScreenYPercent ?? (isText3dMode ? 68 : 36)}%
                           </span>
                         </div>
                         <input
                           type="range"
-                          min={18}
-                          max={76}
+                          min={14}
+                          max={86}
                           step={1}
-                          value={currentStyle.greenScreenYPercent ?? 36}
+                          value={currentStyle.greenScreenYPercent ?? (isText3dMode ? 68 : 36)}
                           onChange={(e) =>
                             onStyleChange({
                               ...currentStyle,
@@ -8083,8 +8386,8 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                               onStyleChange({
                                 ...currentStyle,
                                 greenScreenYPercent: Math.max(
-                                  18,
-                                  (currentStyle.greenScreenYPercent ?? 36) - 8
+                                  14,
+                                  (currentStyle.greenScreenYPercent ?? (isText3dMode ? 68 : 36)) - 8
                                 ),
                               })
                             }
@@ -8097,12 +8400,12 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                             onClick={() =>
                               onStyleChange({
                                 ...currentStyle,
-                                greenScreenYPercent: 36,
+                                greenScreenYPercent: isText3dMode ? 68 : 36,
                               })
                             }
                             className="hover:text-[#00f5d4] font-mono"
                           >
-                            Default (36%)
+                            Default ({isText3dMode ? 68 : 36}%)
                           </button>
                           <button
                             type="button"
@@ -8110,8 +8413,8 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                               onStyleChange({
                                 ...currentStyle,
                                 greenScreenYPercent: Math.min(
-                                  76,
-                                  (currentStyle.greenScreenYPercent ?? 36) + 8
+                                  86,
+                                  (currentStyle.greenScreenYPercent ?? (isText3dMode ? 68 : 36)) + 8
                                 ),
                               })
                             }
@@ -8125,7 +8428,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                   </div>
 
                   {/* Foreground Video Resize, Left/Right Move & Reset */}
-                  {!currentStyle.isAudioSource && (
+                  {isGreenScreenMode && !currentStyle.isAudioSource && (
                   <div className="pt-3 border-t border-slate-800/80 space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div>
@@ -8353,15 +8656,16 @@ export const StyleStep: React.FC<StyleStepProps> = ({
                 </div>
               </div>
 
-              {/* Shifted Overlay Option (Outside & below Green Screen BG Image/Video card) */}
-              {renderForegroundOverlaysPanel()}
+
 
               {/* 2. Thick 80px+ 3D Fonts & Typography */}
               <div className="p-4 rounded-xl border border-slate-800 bg-slate-900/60 space-y-4">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
                     <Type className="w-3.5 h-3.5 text-[#00f5d4]" />
-                    <span>3D Behind-Person Typography</span>
+                    <span>
+                      {isGreenScreenMode ? '3D Behind-Person Typography' : '3D Animated Typography'}
+                    </span>
                   </label>
                   <span className="text-[11px] font-mono text-emerald-300">
                     Big: 2 Words • Short: 3 Words
@@ -9373,8 +9677,7 @@ export const StyleStep: React.FC<StyleStepProps> = ({
             </div>
           )}
 
-          {/* Shifted Overlay Option for all other caption modes */}
-          {!isGreenScreenMode && !isMotionExplainerMode && renderForegroundOverlaysPanel()}
+
 
           {/* Single Export Resolution, Cost Summary & Generate Video Card */}
           <div className="pt-2">

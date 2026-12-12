@@ -11,6 +11,7 @@ import {
   AlignLeft,
   Check,
   Lock,
+  Box,
 } from 'lucide-react';
 import { SubtitleStyle, MotionExplainerAutoDirectorConfig } from '../types';
 
@@ -73,6 +74,7 @@ export const QuickStylePresetsGrid: React.FC<QuickStylePresetsGridProps> = ({
   const isGreenScreen =
     currentStyle.animationMode === 'green_screen' ||
     (Boolean(currentStyle.useGreenScreen) && !isExplainer);
+  const isText3d = currentStyle.animationMode === 'text_3d' && !currentStyle.useGreenScreen;
   const isPodcast = currentStyle.animationMode === 'podcast';
   const isOffer = currentStyle.animationMode === 'ecommerce';
   const isParagraph = currentStyle.animationMode === 'paragraph';
@@ -193,6 +195,36 @@ export const QuickStylePresetsGrid: React.FC<QuickStylePresetsGridProps> = ({
             : currentStyle.motionExplainerDirector,
         });
       },
+    },
+    {
+      id: 'text_3d',
+      name: '3D Animated Text (All Videos)',
+      badge: '3D Pop',
+      badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
+      description: 'Bold 80px+ 4-layer 3D glowing captions that work on any normal video without green screen',
+      icon: Box,
+      colors: { base: '#ffffff', active: '#ffe600', accent: '#00f5d4' },
+      isActive: isText3d,
+      apply: () =>
+        onStyleChange({
+          ...currentStyle,
+          useGreenScreen: false,
+          animationMode: 'text_3d',
+          noCaptions: false,
+          fontFamily: currentStyle.fontFamily || 'Anek Bangla',
+          fontSize: 88,
+          baseColor: '#ffffff',
+          activeColor: '#ffe600',
+          outlineColor: currentStyle.outlineColor || '#05070d',
+          outlineWidth: 6,
+          glowColor: currentStyle.glowColor || '#00f5d4',
+          glowSize: 18,
+          greenScreenYPercent:
+            currentStyle.greenScreenYPercent === undefined || currentStyle.greenScreenYPercent === 36
+              ? 68
+              : currentStyle.greenScreenYPercent,
+          greenScreenTextXPercent: currentStyle.greenScreenTextXPercent ?? 50,
+        }),
     },
     {
       id: 'greenscreen',

@@ -60,6 +60,7 @@ import {
   HistoryVoiceItem,
   saveVideoToDevice,
   SaveVideoInput,
+  extractFirstThreeWordsTitle,
 } from '../services/historyStorage';
 import { generateSrtContent, parseSrtToWordTimestamps } from '../utils/subtitleGenerator';
 import {
@@ -170,7 +171,7 @@ export default function App({
   }));
   const [renderProgress, setRenderProgress] = useState(0);
   const [renderStage, setRenderStage] = useState<'processing' | 'waiting' | 'queued' | 'rendering' | 'completed' | 'failed'>('processing');
-  const [renderStageMessage, setRenderStageMessage] = useState('Processing video...');
+  const [renderStageMessage, setRenderStageMessage] = useState('Processing...');
   const [renderQueuePosition, setRenderQueuePosition] = useState(0);
   const [readyVideo, setReadyVideo] = useState<{
     previewUrl: string;
@@ -2538,7 +2539,7 @@ export default function App({
       setStep('rendering');
       setRenderProgress(10);
       setRenderStage('processing');
-      setRenderStageMessage('Processing video & uploading...');
+      setRenderStageMessage('Processing...');
       setRenderQueuePosition(0);
 
       // Keep mobile screen awake while rendering when supported
@@ -2959,10 +2960,11 @@ export default function App({
         status: 'completed',
       });
 
-      const snippet = words.slice(0, 8).map((w) => w.word).join(' ').trim();
-      const videoTitle = snippet
-        ? `Auto Caption: ${snippet.length > 32 ? snippet.slice(0, 32) + '...' : snippet}`
-        : `Auto Caption (${Math.round(billDuration)}s)`;
+      const editedCaptionText = words.map((w) => w.word).join(' ').trim();
+      const videoTitle = extractFirstThreeWordsTitle(
+        editedCaptionText,
+        `Auto Caption (${Math.round(billDuration)}s)`
+      );
 
       pendingDeviceSaveRef.current = {
         title: videoTitle,
@@ -3138,7 +3140,7 @@ export default function App({
                     onClick={() => reattachVideoInputRef.current?.click()}
                     className="px-2.5 py-1 rounded-md bg-[#00f5d4]/20 hover:bg-[#00f5d4]/30 text-[#00f5d4] font-semibold text-xs cursor-pointer whitespace-nowrap disabled:opacity-50"
                   >
-                    {isReattachingVideo ? 'Uploading...' : 'Select Video'}
+                    {isReattachingVideo ? 'Processing...' : 'Select Video'}
                   </button>
                 </>
               )}

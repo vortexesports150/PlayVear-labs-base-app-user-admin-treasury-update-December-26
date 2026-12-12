@@ -38,7 +38,7 @@ export type HighlightStyle = 'color' | 'pill' | 'pop';
 export type GlowEffect = 'neon' | 'stroke' | 'shadow' | 'clean';
 export type SubtitlePosition = 'bottom' | 'center' | 'top';
 
-export type SubtitleAnimationMode = 'standard' | 'top_headline' | 'ring' | 'paragraph' | 'note' | 'ai_animated' | 'ecommerce' | 'podcast' | 'green_screen' | 'motion_explainer';
+export type SubtitleAnimationMode = 'standard' | 'text_3d' | 'top_headline' | 'ring' | 'paragraph' | 'note' | 'ai_animated' | 'ecommerce' | 'podcast' | 'green_screen' | 'motion_explainer';
 export type MotionExplainerTemplate =
   | 'headline'
   | 'numbered_list'

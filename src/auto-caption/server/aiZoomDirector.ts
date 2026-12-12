@@ -391,5 +391,5 @@ export function buildDynamicZoomFilter(
   if (expr === '0') return '';
 
   const yRatio = aspectRatio === '16:9' ? '0.35' : '0.32';
-  return `scale=w='trunc(iw*(1+${expr})/2)*2':h='trunc(ih*(1+${expr})/2)*2':eval=frame,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${yRatio}'`;
+  return `scale=w='trunc(iw*(1+${expr})/2)*2':h='trunc(ih*(1+${expr})/2)*2':eval=frame:flags=bicubic+accurate_rnd+full_chroma_int,crop=${tw}:${th}:'(iw-${tw})/2':'(ih-${th})*${yRatio}'`;
 }

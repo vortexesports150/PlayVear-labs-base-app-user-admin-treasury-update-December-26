@@ -40,6 +40,145 @@ function darkenHex(hex: string, factor: number): string {
 
 const EMPTY_BG_CLIPS: ImageOverlayItem[] = [];
 
+export interface Text3dPreviewLayerProps {
+  sampleWords: WordItem[];
+  activeWordIndex: number;
+  style: SubtitleStyle;
+  aspectType: '9:16' | '16:9' | '1:1' | '4:5';
+  isPlaying?: boolean;
+  zIndexClass?: string;
+}
+
+export const Text3dPreviewLayer: React.FC<Text3dPreviewLayerProps> = ({
+  sampleWords,
+  activeWordIndex,
+  style,
+  aspectType,
+  isPlaying = false,
+  zIndexClass = 'z-10',
+}) => {
+  const groups = useMemo(() => groupGreenScreenWords(sampleWords), [sampleWords]);
+  const activeWordId = sampleWords[activeWordIndex]?.id;
+  const activeGroup = useMemo(
+    () =>
+      groups.find((g) => g.some((w) => w.id === activeWordId)) ||
+      groups[0] ||
+      sampleWords.slice(0, 2),
+    [groups, activeWordId, sampleWords]
+  );
+
+  const defaultYPct = style.animationMode === 'text_3d' ? 68 : 36;
+  const yPct = Math.max(14, Math.min(86, Number(style.greenScreenYPercent ?? defaultYPct)));
+  const xPct = Math.max(10, Math.min(90, Number(style.greenScreenTextXPercent ?? 50)));
+
+  const textHex = style.baseColor || '#ffffff';
+  const activeHex = style.activeColor || '#ffe600';
+  const outlineHex = style.outlineColor || '#05070d';
+  const glowHex = style.glowColor || '#00f5d4';
+
+  const sliderSize = Math.max(80, Math.min(130, Number(style.fontSize) || 88));
+  const previewScale =
+    aspectType === '16:9'
+      ? 0.34
+      : aspectType === '1:1'
+      ? 0.34
+      : aspectType === '4:5'
+      ? 0.33
+      : 0.32;
+  const lineJoinChars = activeGroup.map((w) => w.word).join(' ').length;
+  const shouldStack =
+    activeGroup.length >= 2 &&
+    (((aspectType === '9:16' || aspectType === '4:5') && lineJoinChars > 10) ||
+      lineJoinChars > 15);
+  const previewLines = shouldStack
+    ? activeGroup.length === 2
+      ? [[activeGroup[0]], [activeGroup[1]]]
+      : [activeGroup.slice(0, 2), activeGroup.slice(2)]
+    : [activeGroup];
+
+  const maxLineChars = Math.max(4, ...previewLines.map((ln) => ln.map((w) => w.word).join(' ').length));
+  const targetPreviewPx = Math.round(sliderSize * previewScale);
+  const previewFontSize = Math.max(
+    22,
+    Math.min(targetPreviewPx, Math.round((aspectType === '16:9' ? 300 : 218) / (maxLineChars * 0.62)))
+  );
+
+  const cleanHex = (textHex.replace('#', '') + '000000').slice(0, 6);
+  const isDarkText =
+    parseInt(cleanHex.slice(0, 2), 16) < 40 &&
+    parseInt(cleanHex.slice(2, 4), 16) < 40 &&
+    parseInt(cleanHex.slice(4, 6), 16) < 40;
+  const extrudeMid = isDarkText ? '#475569' : darkenHex(textHex, 0.54);
+  const extrudeDeep = isDarkText ? '#1e293b' : darkenHex(textHex, 0.28);
+
+  const outlinePx = Math.max(2, Math.min(18, Number(style.outlineWidth ?? 6)));
+  const glowPx = Math.max(6, Math.min(36, Number(style.glowSize ?? 18)));
+  const previewStrokePx = Math.max(1, Number((outlinePx * 0.42).toFixed(2)));
+  const [pulsePhase, setPulsePhase] = useState(0);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(() => {
+      setPulsePhase((p) => (p + 1) % 2);
+    }, 520);
+    return () => clearInterval(timer);
+  }, [isPlaying]);
+
+  return (
+    <div
+      className={`absolute w-[94%] ${zIndexClass} pointer-events-none select-none flex flex-col items-center justify-center gap-0.5 transition-all duration-150`}
+      style={{
+        left: `${xPct}%`,
+        top: `${yPct}%`,
+        transform: 'translate(-50%, -50%) perspective(480px) rotateX(8deg) rotateY(-4deg)',
+        fontFamily: `"${style.fontFamily}", sans-serif`,
+      }}
+    >
+      {previewLines.map((lineWords, lIdx) => (
+        <div
+          key={lIdx}
+          className="flex flex-nowrap items-center justify-center gap-1.5 max-w-full"
+        >
+          {lineWords.map((item) => {
+            const isAct = item.id === activeWordId;
+            const wordGlow = isAct ? activeHex : glowHex;
+            const haloBlur1 = Math.round(glowPx * (pulsePhase === 0 ? 0.55 : 0.85));
+            const haloBlur2 = Math.round(glowPx * (pulsePhase === 0 ? 1.1 : 1.55));
+            const extrudeShadow = [
+              `1px 1.2px 0 ${extrudeMid}`,
+              `2px 2.4px 0 ${extrudeMid}`,
+              `3px 3.6px 0 ${extrudeDeep}`,
+              `4px 4.8px 0 ${extrudeDeep}`,
+              `5px 6px 0 ${outlineHex}`,
+              `0 0 ${haloBlur1}px ${wordGlow}`,
+              `0 0 ${haloBlur2}px ${wordGlow}`,
+            ].join(', ');
+
+            return (
+              <span
+                key={item.id}
+                className="inline-block font-black whitespace-nowrap transition-all duration-300"
+                style={{
+                  fontSize: `${previewFontSize}px`,
+                  lineHeight: 1.06,
+                  color: isAct ? activeHex : textHex,
+                  WebkitTextStroke: `${previewStrokePx}px ${outlineHex}`,
+                  paintOrder: 'stroke fill',
+                  textShadow: extrudeShadow,
+                  transform: isAct ? 'scale(1.06)' : 'scale(1.01)',
+                  letterSpacing: '-0.01em',
+                }}
+              >
+                <DualScriptText text={item.word} bengaliFont={style.fontFamily} />
+              </span>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
   sampleWords,
   activeWordIndex,
@@ -325,74 +464,9 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
     style.greenScreenBlend,
   ]);
 
-  const groups = useMemo(() => groupGreenScreenWords(sampleWords), [sampleWords]);
-  const activeWordId = sampleWords[activeWordIndex]?.id;
-  const activeGroup = useMemo(
-    () =>
-      groups.find((g) => g.some((w) => w.id === activeWordId)) ||
-      groups[0] ||
-      sampleWords.slice(0, 2),
-    [groups, activeWordId, sampleWords]
-  );
-
   const bgType = style.greenScreenBgType || 'gradient';
   const bgColor1 = style.greenScreenBgColor || '#0f172a';
   const bgColor2 = style.greenScreenBgColor2 || '#1e1b4b';
-  const yPct = Math.max(18, Math.min(76, Number(style.greenScreenYPercent ?? 36)));
-  const xPct = Math.max(10, Math.min(90, Number(style.greenScreenTextXPercent ?? 50)));
-
-  const textHex = style.baseColor || '#ffffff';
-  const activeHex = style.activeColor || '#ffe600';
-  const outlineHex = style.outlineColor || '#05070d';
-  const glowHex = style.glowColor || '#00f5d4';
-
-  const sliderSize = Math.max(80, Math.min(130, Number(style.fontSize) || 88));
-  const previewScale =
-    aspectType === '16:9'
-      ? 0.34
-      : aspectType === '1:1'
-      ? 0.34
-      : aspectType === '4:5'
-      ? 0.33
-      : 0.32;
-  const lineJoinChars = activeGroup.map((w) => w.word).join(' ').length;
-  const shouldStack =
-    activeGroup.length >= 2 &&
-    (((aspectType === '9:16' || aspectType === '4:5') && lineJoinChars > 10) ||
-      lineJoinChars > 15);
-  const previewLines = shouldStack
-    ? activeGroup.length === 2
-      ? [[activeGroup[0]], [activeGroup[1]]]
-      : [activeGroup.slice(0, 2), activeGroup.slice(2)]
-    : [activeGroup];
-
-  const maxLineChars = Math.max(4, ...previewLines.map((ln) => ln.map((w) => w.word).join(' ').length));
-  const targetPreviewPx = Math.round(sliderSize * previewScale);
-  const previewFontSize = Math.max(
-    22,
-    Math.min(targetPreviewPx, Math.round((aspectType === '16:9' ? 300 : 218) / (maxLineChars * 0.62)))
-  );
-
-  const cleanHex = (textHex.replace('#', '') + '000000').slice(0, 6);
-  const isDarkText =
-    parseInt(cleanHex.slice(0, 2), 16) < 40 &&
-    parseInt(cleanHex.slice(2, 4), 16) < 40 &&
-    parseInt(cleanHex.slice(4, 6), 16) < 40;
-  const extrudeMid = isDarkText ? '#475569' : darkenHex(textHex, 0.54);
-  const extrudeDeep = isDarkText ? '#1e293b' : darkenHex(textHex, 0.28);
-
-  const outlinePx = Math.max(2, Math.min(18, Number(style.outlineWidth ?? 6)));
-  const glowPx = Math.max(6, Math.min(36, Number(style.glowSize ?? 18)));
-  const previewStrokePx = Math.max(1, Number((outlinePx * 0.42).toFixed(2)));
-  const [pulsePhase, setPulsePhase] = useState(0);
-
-  useEffect(() => {
-    if (!isPlaying) return;
-    const timer = setInterval(() => {
-      setPulsePhase((p) => (p + 1) % 2);
-    }, 520);
-    return () => clearInterval(timer);
-  }, [isPlaying]);
 
   // Compute live thumbnail translate coordinates from 1080p video space
   const baseW = aspectType === '16:9' ? 1920 : 1080;
@@ -602,57 +676,14 @@ export const GreenScreenPreview: React.FC<GreenScreenPreviewProps> = ({
       />
 
       {/* Layer 2: Behind-Person Huge 3D Animated Lighting Text */}
-      <div
-        className="absolute w-[94%] z-10 pointer-events-none select-none flex flex-col items-center justify-center gap-0.5 transition-all duration-150"
-        style={{
-          left: `${xPct}%`,
-          top: `${yPct}%`,
-          transform: 'translate(-50%, -50%) perspective(480px) rotateX(8deg) rotateY(-4deg)',
-          fontFamily: `"${style.fontFamily}", sans-serif`,
-        }}
-      >
-        {previewLines.map((lineWords, lIdx) => (
-          <div
-            key={lIdx}
-            className="flex flex-nowrap items-center justify-center gap-1.5 max-w-full"
-          >
-            {lineWords.map((item) => {
-              const isAct = item.id === activeWordId;
-              const wordGlow = isAct ? activeHex : glowHex;
-              const haloBlur1 = Math.round(glowPx * (pulsePhase === 0 ? 0.55 : 0.85));
-              const haloBlur2 = Math.round(glowPx * (pulsePhase === 0 ? 1.1 : 1.55));
-              const extrudeShadow = [
-                `1px 1.2px 0 ${extrudeMid}`,
-                `2px 2.4px 0 ${extrudeMid}`,
-                `3px 3.6px 0 ${extrudeDeep}`,
-                `4px 4.8px 0 ${extrudeDeep}`,
-                `5px 6px 0 ${outlineHex}`,
-                `0 0 ${haloBlur1}px ${wordGlow}`,
-                `0 0 ${haloBlur2}px ${wordGlow}`,
-              ].join(', ');
-
-              return (
-                <span
-                  key={item.id}
-                  className="inline-block font-black whitespace-nowrap transition-all duration-300"
-                  style={{
-                    fontSize: `${previewFontSize}px`,
-                    lineHeight: 1.06,
-                    color: isAct ? activeHex : textHex,
-                    WebkitTextStroke: `${previewStrokePx}px ${outlineHex}`,
-                    paintOrder: 'stroke fill',
-                    textShadow: extrudeShadow,
-                    transform: isAct ? 'scale(1.06)' : 'scale(1.01)',
-                    letterSpacing: '-0.01em',
-                  }}
-                >
-                  <DualScriptText text={item.word} bengaliFont={style.fontFamily} />
-                </span>
-              );
-            })}
-          </div>
-        ))}
-      </div>
+      <Text3dPreviewLayer
+        sampleWords={sampleWords}
+        activeWordIndex={activeWordIndex}
+        style={style}
+        aspectType={aspectType}
+        isPlaying={isPlaying}
+        zIndexClass="z-10"
+      />
 
       {/* Layer 3: Chroma-Keyed Presenter Cutout IN FRONT OF Caption with Live Scale & Move */}
       {!style.isAudioSource && (

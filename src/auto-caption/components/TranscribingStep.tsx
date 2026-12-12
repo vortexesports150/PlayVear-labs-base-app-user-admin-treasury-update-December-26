@@ -10,7 +10,7 @@ export const TranscribingStep: React.FC<TranscribingStepProps> = ({ progress }) 
     <div className="w-full flex items-center justify-center py-6">
       <ChatGPTDotMatrix
         progress={progress}
-        label="Processing video..."
+        label="Processing..."
       />
     </div>
   );

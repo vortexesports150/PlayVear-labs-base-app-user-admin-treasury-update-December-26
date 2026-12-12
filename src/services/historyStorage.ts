@@ -170,8 +170,22 @@ export async function getAllVoicesFromDevice(userId?: string | null): Promise<Hi
         const items = ((request.result as HistoryVoiceItem[]) || []).filter(
           (item) => item?.ownerScope === scope
         );
-        items.sort((a, b) => b.createdAt - a.createdAt);
-        resolve(items);
+        items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        const kept = items.slice(0, MAX_VOICE_HISTORY_ITEMS);
+        const overflow = items.slice(MAX_VOICE_HISTORY_ITEMS);
+        if (overflow.length > 0) {
+          try {
+            const delTx = db.transaction(VOICE_STORE, 'readwrite');
+            const delStore = delTx.objectStore(VOICE_STORE);
+            for (const oldItem of overflow) {
+              delStore.delete(oldItem.id);
+              try {
+                localStorage.removeItem(`playvear_srt_${scope}_${oldItem.id}`);
+              } catch {}
+            }
+          } catch {}
+        }
+        resolve(kept);
       };
       request.onerror = () => {
         resolve(getFromLocalStorageVoices(scope));
@@ -182,14 +196,29 @@ export async function getAllVoicesFromDevice(userId?: string | null): Promise<Hi
   }
 }
 
+export const MAX_VOICE_HISTORY_ITEMS = 10;
+export const MAX_VIDEO_HISTORY_ITEMS = 10;
+
+export function extractFirstThreeWordsTitle(text: string, fallback = 'Untitled'): string {
+  const words = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  if (words.length === 0) return fallback;
+  return words.length > 3 ? `${words.slice(0, 3).join(' ')}...` : words.join(' ');
+}
+
 function getFromLocalStorageVoices(scope?: string): HistoryVoiceItem[] {
   try {
     const resolvedScope = scope || resolveUserScope();
     const data = localStorage.getItem(getScopedStorageKey('playvear_history_items', resolvedScope));
     const parsed = data ? JSON.parse(data) : [];
-    return Array.isArray(parsed)
+    const filtered = Array.isArray(parsed)
       ? parsed.filter((item: HistoryVoiceItem) => !item.ownerScope || item.ownerScope === resolvedScope)
       : [];
+    filtered.sort((a: HistoryVoiceItem, b: HistoryVoiceItem) => (b.createdAt || 0) - (a.createdAt || 0));
+    return filtered.slice(0, MAX_VOICE_HISTORY_ITEMS);
   } catch {
     return [];
   }
@@ -198,9 +227,19 @@ function getFromLocalStorageVoices(scope?: string): HistoryVoiceItem[] {
 function saveToLocalStorageVoices(items: HistoryVoiceItem[], scope?: string): void {
   try {
     const resolvedScope = scope || resolveUserScope();
+    const sorted = [...items].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const kept = sorted.slice(0, MAX_VOICE_HISTORY_ITEMS);
+    const removed = sorted.slice(MAX_VOICE_HISTORY_ITEMS);
+    for (const oldItem of removed) {
+      if (oldItem?.id) {
+        try {
+          localStorage.removeItem(`playvear_srt_${resolvedScope}_${oldItem.id}`);
+        } catch {}
+      }
+    }
     localStorage.setItem(
       getScopedStorageKey('playvear_history_items', resolvedScope),
-      JSON.stringify(items.slice(0, 30))
+      JSON.stringify(kept)
     );
   } catch {
     // Ignore storage limit
@@ -208,13 +247,7 @@ function saveToLocalStorageVoices(items: HistoryVoiceItem[], scope?: string): vo
 }
 
 export function extractVoiceFirstLineTitle(script: string): string {
-  const words = String(script || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .split(' ')
-    .filter(Boolean);
-  if (words.length === 0) return 'Untitled Voice';
-  return words.length > 3 ? `${words.slice(0, 3).join(' ')}...` : words.join(' ');
+  return extractFirstThreeWordsTitle(script, 'Untitled Voice');
 }
 
 export async function saveVoiceToDevice(
@@ -282,9 +315,25 @@ export async function saveVoiceToDevice(
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(VOICE_STORE, 'readwrite');
       const store = tx.objectStore(VOICE_STORE);
-      const request = store.put(newItem);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      const putReq = store.put(newItem);
+      putReq.onsuccess = () => {
+        const getAllReq = store.getAll();
+        getAllReq.onsuccess = () => {
+          const scoped = ((getAllReq.result as HistoryVoiceItem[]) || []).filter(
+            (item) => item?.ownerScope === scope
+          );
+          scoped.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          const overflow = scoped.slice(MAX_VOICE_HISTORY_ITEMS);
+          for (const oldItem of overflow) {
+            store.delete(oldItem.id);
+            try {
+              localStorage.removeItem(`playvear_srt_${scope}_${oldItem.id}`);
+            } catch {}
+          }
+        };
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
   } catch {
     const items = getFromLocalStorageVoices(scope);
@@ -501,9 +550,22 @@ export async function saveVideoToDevice(
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(VIDEO_STORE, 'readwrite');
       const store = tx.objectStore(VIDEO_STORE);
-      const request = store.put(newItem);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      const putReq = store.put(newItem);
+      putReq.onsuccess = () => {
+        const getAllReq = store.getAll();
+        getAllReq.onsuccess = () => {
+          const scoped = ((getAllReq.result as HistoryVideoItem[]) || []).filter(
+            (item) => item?.ownerScope === scope
+          );
+          scoped.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          const overflow = scoped.slice(MAX_VIDEO_HISTORY_ITEMS);
+          for (const oldItem of overflow) {
+            store.delete(oldItem.id);
+          }
+        };
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
   } catch (err) {
     console.error('IndexedDB video save error:', err);
@@ -512,7 +574,7 @@ export async function saveVideoToDevice(
     const safeItem = { ...newItem, videoBlob: undefined };
     localStorage.setItem(
       getScopedStorageKey('playvear_video_history_meta', scope),
-      JSON.stringify([safeItem, ...metaList].slice(0, 20))
+      JSON.stringify([safeItem, ...metaList].slice(0, MAX_VIDEO_HISTORY_ITEMS))
     );
   }
 
@@ -529,9 +591,11 @@ function getFromLocalStorageVideos(scope?: string): HistoryVideoItem[] {
     const resolvedScope = scope || resolveUserScope();
     const data = localStorage.getItem(getScopedStorageKey('playvear_video_history_meta', resolvedScope));
     const parsed = data ? JSON.parse(data) : [];
-    return Array.isArray(parsed)
+    const filtered = Array.isArray(parsed)
       ? parsed.filter((item: HistoryVideoItem) => !item.ownerScope || item.ownerScope === resolvedScope)
       : [];
+    filtered.sort((a: HistoryVideoItem, b: HistoryVideoItem) => (b.createdAt || 0) - (a.createdAt || 0));
+    return filtered.slice(0, MAX_VIDEO_HISTORY_ITEMS);
   } catch {
     return [];
   }
@@ -555,8 +619,19 @@ export async function getAllVideosFromDevice(userId?: string | null): Promise<Hi
         const items = ((request.result as HistoryVideoItem[]) || []).filter(
           (item) => item?.ownerScope === scope
         );
-        items.sort((a, b) => b.createdAt - a.createdAt);
-        resolve(items);
+        items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        const kept = items.slice(0, MAX_VIDEO_HISTORY_ITEMS);
+        const overflow = items.slice(MAX_VIDEO_HISTORY_ITEMS);
+        if (overflow.length > 0) {
+          try {
+            const delTx = db.transaction(VIDEO_STORE, 'readwrite');
+            const delStore = delTx.objectStore(VIDEO_STORE);
+            for (const oldItem of overflow) {
+              delStore.delete(oldItem.id);
+            }
+          } catch {}
+        }
+        resolve(kept);
       };
       request.onerror = () => {
         resolve(getFromLocalStorageVideos(scope));

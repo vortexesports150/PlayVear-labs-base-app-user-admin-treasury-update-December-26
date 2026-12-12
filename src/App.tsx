@@ -46,6 +46,7 @@ import { convertNumbersAndDatesToBanglaWords } from './utils/banglaNumberDateCon
 import {
   HistoryVoiceItem,
   HistoryVideoItem,
+  MAX_VOICE_HISTORY_ITEMS,
   getAllVoicesFromDevice,
   saveVoiceToDevice,
   deleteVoiceFromDevice,
@@ -1177,7 +1178,9 @@ export default function App() {
         googleUser?.uid ?? null
       )
         .then((savedItem) => {
-          setHistoryItems((prev) => [savedItem, ...prev]);
+          setHistoryItems((prev) =>
+            [savedItem, ...prev.filter((item) => item.id !== savedItem.id)].slice(0, MAX_VOICE_HISTORY_ITEMS)
+          );
         })
         .catch((err) => {
           console.warn('Could not save to local device storage:', err);
